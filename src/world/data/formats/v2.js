@@ -18,8 +18,12 @@
  *
  *   { id, name, subtitle, description, format, style: 'island',
  *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
- *     layout: { island: {...}, crates, barrels, lowWalls, stalls, hero: { campfire } },
+ *     edits, layout: { island: {...}, crates, barrels, lowWalls, stalls, hero: { campfire } },
  *     terrain, environment, dressing }
+ *
+ * The `edits.json` override layer (map editor v2) is applied to the layout before
+ * `islandCollisionBoxes()` runs, so the island footprints use the edited x/z/ry/s and
+ * removed / duplicated instances drop / add their colliders automatically.
  *
  * Pure data module: no `three`, no DOM — importable from Node for map checks.
  */
@@ -30,6 +34,7 @@ import {
   SPAWN_RESOLVE_DEFAULTS,
 } from './v1.js';
 import { buildWarnings, resolveEnemySpawns } from '../collision.js';
+import { applyLayoutEdits, normalizeEdits } from '../editable.js';
 
 export const FORMAT = 'sandstrike/map@2';
 
@@ -526,8 +531,28 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
     hero: emptyHero(reuse.campfires[0]),
   };
 
+  // --------------------------------------------------------- edits overlay (v2)
+  // Applied after the layout exists and before the colliders are derived, so moved /
+  // rotated / scaled / removed / duplicated island objects (and reused props) carry
+  // their collision boxes with them.
+  const edits = normalizeEdits(parts.edits);
+  applyLayoutEdits(layout, edits, FORMAT);
+
   // ------------------------------------------------------------- collision set
-  const collisionBoxes = islandCollisionBoxes(island, reuse, architecture.extraSolids);
+  // Derive from the EDITED arrays. The island campfire lives in `layout.hero.campfire`
+  // (a copy of `reuse.campfires[0]`), so feed the edited singleton back to the footprint
+  // pass; skip the collider entirely when the map authors no campfire at all.
+  const collisionBoxes = islandCollisionBoxes(
+    layout.island,
+    {
+      crates: layout.crates,
+      barrels: layout.barrels,
+      lowWalls: layout.lowWalls,
+      stalls: layout.stalls,
+      campfires: reuse.campfires.length ? [layout.hero.campfire] : [],
+    },
+    architecture.extraSolids,
+  );
 
   // ------------------------------------------------------------------ spawns
   const spawnsPart = parts.spawns ?? {};
@@ -571,6 +596,8 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
     landmarks,
     warnings,
     placements,
+    /** Applied map-editor v2 override layer (`edits.json`), empty for the shipped game. */
+    edits,
     layout,
     terrain,
     environment,

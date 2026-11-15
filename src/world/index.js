@@ -7,7 +7,9 @@
  * loads the authoritative map data from `src/world/data/` (map-agnostic layer).
  *
  * Public API (see TEAM_SPEC.md):
- *   const world = await createWorld(scene, renderer, { quality, onProgress, mapId, skipPlacements });
+ *   const world = await createWorld(scene, renderer, {
+ *     quality, onProgress, mapId, skipPlacements, skipEdits, skipBuilders,
+ *   });
  *   world.collideMeshes, world.collisionBoxes, world.playerSpawn, world.enemySpawns,
  *   world.mapBounds, world.landmarks, world.mapId, world.mapName, world.placementCount,
  *   world.update(dt, time), world.dispose(), world.debug.ctx
@@ -57,7 +59,7 @@ function clonePlainData(data) {
 }
 
 /** Resolve a requested map id, falling back to DEFAULT_MAP_ID when unknown. */
-function resolveMapData(requestedMapId) {
+function resolveMapData(requestedMapId, loadOptions = {}) {
   const requested = typeof requestedMapId === 'string' && requestedMapId.trim() ? requestedMapId.trim() : DEFAULT_MAP_ID;
   let mapId = requested;
   if (requested !== DEFAULT_MAP_ID) {
@@ -79,12 +81,12 @@ function resolveMapData(requestedMapId) {
   }
   let data;
   try {
-    data = loadMap(mapId);
+    data = loadMap(mapId, loadOptions);
   } catch (error) {
     if (mapId === DEFAULT_MAP_ID) throw error;
     console.warn(`[world] failed to load map "${mapId}" — falling back to "${DEFAULT_MAP_ID}"`, error);
     mapId = DEFAULT_MAP_ID;
-    data = loadMap(mapId);
+    data = loadMap(mapId, loadOptions);
   }
   return {
     mapId: data && typeof data.id === 'string' && data.id ? data.id : mapId,
@@ -113,11 +115,29 @@ function buildWorldData() {
  *   onProgress?: (progress:number, label:string)=>void,
  *   mapId?: string,
  *   skipPlacements?: boolean,
- * }} [options] `skipPlacements` lets the map editor build `placements.json` props itself
- *   (the editor owns their live groups and selection state).
+ *   skipEdits?: boolean,
+ *   skipBuilders?: Set<string>|string[],
+ * }} [options]
+ *   `skipPlacements` lets the map editor build `placements.json` props itself (the editor
+ *   owns their live groups and selection state).
+ *   `skipEdits` loads the pristine authored layout (`loadMap(id, { includeEdits:false })`);
+ *   the editor applies its own in-memory `edits.json` overlay while it works.
+ *   `skipBuilders` lists the builder units (`EDITABLE_BUILDERS`) the editor rebuilds
+ *   itself, one instance at a time; those builders are skipped here, the fixed procedural
+ *   geometry (boundary, tunnel, colonnade, pipeline, loose lumber, ...) always builds.
  */
-export async function createWorld(scene, renderer, { quality = 'high', onProgress, mapId, skipPlacements = false } = {}) {
+export async function createWorld(
+  scene,
+  renderer,
+  { quality = 'high', onProgress, mapId, skipPlacements = false, skipEdits = false, skipBuilders = null } = {},
+) {
   const q = QUALITY_SETTINGS[quality] ? quality : 'high';
+  // Normalise the editor's skip list to a Set once; builders only ever call `.has(unit)`.
+  // Absent option -> empty Set -> every builder runs exactly like before.
+  const skipBuilderSet = skipBuilders instanceof Set
+    ? new Set(skipBuilders)
+    : new Set(Array.isArray(skipBuilders) ? skipBuilders : []);
+  const includeEdits = skipEdits !== true;
   const report = (p, label) => {
     if (typeof onProgress === 'function') {
       try {
@@ -146,7 +166,12 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     quality: q,
     data: null,
     /** World-build switches consumed by the builders (kept as an object; see createWorld options). */
-    options: { skipPlacements: skipPlacements === true },
+    options: {
+      skipPlacements: skipPlacements === true,
+      skipEdits: skipEdits === true,
+      /** Builder units the editor rebuilds itself (Set<string>, empty by default). */
+      skipBuilders: skipBuilderSet,
+    },
     tex: null,
     materials: null,
     textures,
@@ -175,7 +200,7 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     disposed: false,
   };
 
-  const loaded = resolveMapData(mapId);
+  const loaded = resolveMapData(mapId, { includeEdits });
   const mapData = loaded.data;
   ctx.data = mapData;
   const islandStyle = mapData?.style === 'island';

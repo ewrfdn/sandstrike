@@ -20,6 +20,7 @@ import { MAP_SOURCES, DEFAULT_MAP_ID } from '../../config/maps/index.js';
 import { shoreProfile } from '../island-shore.js';
 import {
   MAP_FORMAT,
+  MAP_FORMAT_ISLAND,
   MAP_FORMATS,
   PLACEMENT_LIMITS,
   check,
@@ -36,6 +37,7 @@ import {
 import * as v1 from './formats/v1.js';
 import * as v2 from './formats/v2.js';
 import { ISLAND_LAYOUT_KEYS } from './formats/v2.js';
+import { EDITABLE_CATEGORIES, validateEditsShape } from './editable.js';
 
 /** Registered adapters keyed by manifest `format`. Add a new format by importing its adapter. */
 const ADAPTERS = Object.freeze({
@@ -68,11 +70,14 @@ export function listMaps() {
  * Load and normalise one map by id.
  *
  * @param {string} [id] map id registered in `src/config/maps/index.js`
+ * @param {{ includeEdits?: boolean }} [options] `includeEdits: false` loads the pristine
+ *        authored layout (no `edits.json` overlay); the map editor uses that and applies
+ *        its in-memory edits itself. Defaults to `true` (game behaviour).
  * @returns {object} normalised map data (pure, structured-cloneable)
  * @throws {Error} when the id is unknown (message lists the available ids) or the map
  *                 is malformed / uses an unsupported `format`
  */
-export function loadMap(id) {
+export function loadMap(id, options = {}) {
   const requested = id === undefined || id === null || id === '' ? DEFAULT_MAP_ID : String(id);
   const source = MAP_SOURCES[requested];
   if (!source) {
@@ -95,7 +100,11 @@ export function loadMap(id) {
     );
   }
 
-  const data = normalize({ id: requested, manifest: deepClone(manifest), parts: source.parts });
+  // The editor loads the pristine layout (`includeEdits:false`) and overlays its own
+  // in-memory edits; the game always includes the statically imported `edits.json`.
+  const includeEdits = options?.includeEdits !== false;
+  const parts = includeEdits ? source.parts : { ...source.parts, edits: undefined };
+  const data = normalize({ id: requested, manifest: deepClone(manifest), parts });
 
   // Guard rails: pure data + well-formed normalised result.
   const impure = findImpureData(data);
@@ -180,6 +189,31 @@ export function validateMapData(data) {
       );
     }
   });
+
+  // ----------------------------------------------------------------------- edits
+  // Map-editor v2 override layer (`edits.json`). Structure comes from the shared
+  // registry helper; on top of that every category id must be editable on THIS map
+  // format, so a stale / cross-map edits file can never silently move unknown objects.
+  // Semantic target resolution (index in range, capability supported) is the editor
+  // server's job — it enumerates the pristine source parts.
+  if (data.edits !== undefined && data.edits !== null) {
+    requireObject(errors, data.edits, 'data.edits');
+    const shape = validateEditsShape(data.edits);
+    for (const message of shape.errors) errors.push(`data.edits: ${message}`);
+    if (shape.ok) {
+      const mapFormat = data.format === MAP_FORMAT_ISLAND ? 'v2' : 'v1';
+      const allowed = new Set(
+        EDITABLE_CATEGORIES.filter((entry) => entry.format === mapFormat || entry.format === 'both').map((entry) => entry.id),
+      );
+      const checkCategory = (target, path) => {
+        const categoryId = typeof target === 'string' ? target.split(':')[0].trim() : '';
+        if (!categoryId) return; // malformed target already reported by validateEditsShape
+        if (!allowed.has(categoryId)) errors.push(`${path}: "${categoryId}" is not editable on ${mapFormat} maps`);
+      };
+      for (const [i, edit] of (data.edits.edits ?? []).entries()) checkCategory(edit?.target, `data.edits.edits[${i}].target`);
+      for (const [i, extra] of (data.edits.extras ?? []).entries()) checkCategory(extra?.target, `data.edits.extras[${i}].target`);
+    }
+  }
 
   // --------------------------------------------------------------------- layout
   if (data.style === 'island') {

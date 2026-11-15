@@ -113,6 +113,7 @@ const REQUIRED_FILES = [
   ['styles.css', 500],
   ['src/world/index.js', 500],
   ['src/world/placements.js', 1000],
+  ['src/world/data/editable.js', 1000],
   ['src/world/data/index.js', 500],
   ['src/world/data/schema.js', 500],
   ['src/world/data/collision.js', 500],
@@ -147,6 +148,7 @@ const REQUIRED_FILES = [
   // Dev tools: standalone Vite + React app that imports the game builders.
   ['dev_tools/README.md', 500],
   ['dev_tools/MAP_EDITOR_SPEC.md', 1000],
+  ['dev_tools/MAP_EDITOR_V2_SPEC.md', 1000],
   ['dev_tools/server/README.md', 200],
   ['dev_tools/server/index.mjs', 1000],
   ['dev_tools/ui/index.html', 300],
@@ -157,6 +159,7 @@ const REQUIRED_FILES = [
   ['dev_tools/ui/src/stage/model-stage.js', 1000],
   ['dev_tools/ui/src/stage/map-stage.js', 1000],
   ['dev_tools/ui/src/stage/map-editor-stage.js', 1000],
+  ['dev_tools/ui/src/stage/authored-layer.js', 1000],
   ['dev_tools/ui/src/components/ModelViewer.jsx', 1000],
   ['dev_tools/ui/src/components/MapViewer.jsx', 1000],
   ['dev_tools/ui/src/components/MapEditor.jsx', 1000],

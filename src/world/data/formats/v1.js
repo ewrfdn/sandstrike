@@ -7,17 +7,22 @@
  *
  *   { id, name, subtitle, description, format,
  *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
- *     layout, terrain, environment, dressing }
+ *     edits, layout, terrain, environment, dressing }
  *
  * The `layout` object is byte-for-byte identical (values and derived formulas) to the old
  * `buildWorldData().layout` so the existing model builders (`src/models/world/*`) keep
- * reading the same keys/element shapes. Defaults for every optional part equal the
- * historical hard-coded values, so a new map only needs to override what it changes.
+ * reading the same keys/element shapes — unless the map's `edits.json` override layer
+ * (map editor v2) moves / rotates / removes / duplicates an original object. Edits are
+ * applied right after the layout is built and before collision derivation, so the
+ * colliders (and therefore the resolved enemy spawns / warnings) follow automatically.
+ * Defaults for every optional part equal the historical hard-coded values, so a new map
+ * only needs to override what it changes.
  *
  * Pure data module: no `three`, no DOM.
  */
 import { MAP_FORMAT, deepClone, normalizePlacements, withDefaults } from '../schema.js';
 import { buildCollisionBoxes, buildWarnings, resolveEnemySpawns } from '../collision.js';
+import { applyLayoutEdits, normalizeEdits } from '../editable.js';
 
 export const FORMAT = MAP_FORMAT;
 
@@ -173,13 +178,16 @@ function requireParts(parts, mapId) {
 
 /**
  * `barrels` / `palms` only store x/z(/s) in JSON; the old buildWorldData() derived the
- * rotation from a stable hash of the position. Keep the exact formulas.
+ * rotation from a stable hash of the position. Keep the exact formulas as the fallback,
+ * but honour an explicit source `yaw` / `ry` so the map editor can rotate them.
  */
 function deriveBarrelYaw(barrel) {
-  return { x: barrel.x, z: barrel.z, yaw: (barrel.x * 7.3 + barrel.z * 3.1) % TAU };
+  const yaw = Number.isFinite(barrel?.yaw) ? barrel.yaw : (barrel.x * 7.3 + barrel.z * 3.1) % TAU;
+  return { x: barrel.x, z: barrel.z, yaw };
 }
 function derivePalmRotation(palm) {
-  return { x: palm.x, z: palm.z, s: palm.s, ry: (palm.x * 13.7 + palm.z * 5.3) % TAU };
+  const ry = Number.isFinite(palm?.ry) ? palm.ry : (palm.x * 13.7 + palm.z * 5.3) % TAU;
+  return { x: palm.x, z: palm.z, s: palm.s, ry };
 }
 
 /**
@@ -197,6 +205,8 @@ export function normalize(source) {
     dressing: deepClone(source?.parts?.dressing ?? {}),
     spawns: deepClone(source?.parts?.spawns ?? {}),
     placements: deepClone(source?.parts?.placements ?? null),
+    // Map-editor v2 override layer (moved / rotated / removed / duplicated objects).
+    edits: deepClone(source?.parts?.edits ?? null),
   };
   requireParts(parts, mapId);
 
@@ -230,6 +240,12 @@ export function normalize(source) {
     tireStacks: P.tireStacks,
     sackPiles: P.sackPiles,
   };
+
+  // --------------------------------------------------------- edits overlay (v2)
+  // Applied after the layout exists and before the colliders are derived, so moved /
+  // removed / duplicated objects and their collision boxes / spawns stay in sync.
+  const edits = normalizeEdits(parts.edits);
+  applyLayoutEdits(layout, edits, FORMAT);
 
   // -------------------------------------------------------------- world metadata
   const playerSpawn = {
@@ -282,6 +298,8 @@ export function normalize(source) {
     landmarks,
     warnings,
     placements,
+    /** Applied map-editor v2 override layer (`edits.json`), empty for the shipped game. */
+    edits,
     layout,
     terrain,
     environment,

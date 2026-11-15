@@ -13,6 +13,7 @@
     "props": "props.json",
     "dressing": "dressing.json",
     "spawns": "spawns.json",
-    "placements": "placements.json"
+    "placements": "placements.json",
+    "edits": "edits.json"
   }
 }

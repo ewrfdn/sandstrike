@@ -1,9 +1,10 @@
 # SANDSTRIKE // MAP EDITOR SERVER
 
-本地地图编辑 API（v1 只做「布置模型」）。浏览器里的编辑器 UI（`dev_tools/ui/`）不能写仓库文件，所以由这个 Node 模块提供最小写盘服务；它**只写一个文件**：
+本地地图编辑 API（v1 布置模型 + v2 原有模型覆盖层）。浏览器里的编辑器 UI（`dev_tools/ui/`）不能写仓库文件，所以由这个 Node 模块提供最小写盘服务；它**只写两个文件**：
 
 ```
-src/config/maps/<mapId>/placements.json
+src/config/maps/<mapId>/placements.json   # v1：编辑器新摆放的模型
+src/config/maps/<mapId>/edits.json        # v2：原有地图对象的覆盖层（移动/旋转/缩放/删除/复制）
 ```
 
 ```
@@ -16,7 +17,7 @@ src/config/maps/<mapId>/placements.json
                                             └──────────────────────────────────┘
 ```
 
-设计/契约见 [`../MAP_EDITOR_SPEC.md`](../MAP_EDITOR_SPEC.md) §4；实现只依赖 Node 内置模块（`http` / `fs` / `path` / `crypto`），**没有任何新依赖**。
+设计/契约见 [`../MAP_EDITOR_SPEC.md`](../MAP_EDITOR_SPEC.md) §4 与 [`../MAP_EDITOR_V2_SPEC.md`](../MAP_EDITOR_V2_SPEC.md) §5；实现只依赖 Node 内置模块（`http` / `fs` / `path` / `crypto`），**没有任何新依赖**。
 
 ## 运行方式
 
@@ -53,9 +54,10 @@ npm run editor:server    # = node dev_tools/server/index.mjs
 npm run qa:editor-api    # = node scripts/map-editor-api-test.mjs
 ```
 
-纯 Node（无 Playwright、无浏览器），在 `.scratch/map-editor-api-test/<uuid>/` 建沙箱地图、
-用随机端口起 server、覆盖路由 / 校验失败 / 路径穿越 / 原子写文件内容，结束时清理沙箱并
-返回 0/1。**不会读写真实 `src/config/maps`**。
+纯 Node（无 Playwright、无浏览器），在 `.scratch/map-editor-api-test/<uuid>/` 建沙箱地图
+（真实 `src/config/maps/outpost-07` + `island-01` 部件的拷贝，只读源目录）、用随机端口起
+server，覆盖 routes / placements / edits 读写 / 校验失败 / 路径穿越 / 原子写文件内容 /
+损坏文件，结束时清理沙箱并返回 0/1。**不会写入真实 `src/config/maps`**。
 
 ## 环境变量
 
@@ -69,8 +71,19 @@ npm run qa:editor-api    # = node scripts/map-editor-api-test.mjs
 <MAP_EDITOR_MAPS_ROOT>/
   island-01/
     map.json            # 必须存在，否则不认为是地图
+    props.json          # v2 edits 校验需要：原始地图部件（与 src/config/maps 一致）
+    architecture.json
+    terrain.json …
     placements.json     # 可选；不存在时 GET 返回 []，PUT 时创建
+    edits.json          # 可选；不存在时 GET 返回空数组，PUT 时创建
 ```
+
+`edits.json` 的 target 校验不是白名单常量，而是用真实地图数据现算的（见下）：
+maps 根下的 `map.json` + 声明的部件 JSON 会被对应 format adapter（`src/world/data/formats/v1.js|v2.js`）
+重新 normalize，再交给 `src/world/data/editable.js` 的 `listEditableObjects()` 枚举，
+得到每张地图**当前**的可编辑类别、原始索引范围与能力表。因此沙箱地图必须带
+`props.json` / `architecture.json` 等部件（可以是真实地图的拷贝），否则 PUT 会返回
+500 `BAD_MAP_DATA`。
 
 ## HTTP API
 
@@ -158,7 +171,76 @@ npm run qa:editor-api    # = node scripts/map-editor-api-test.mjs
 - 序列化稳定：2 空格缩进、字段顺序 `model,x,y,z,ry,s`、结尾恰好一个换行 → 每次保存
   只有真实改动出现在 diff 里；数字原样写成 JSON number。
 
+### `GET /api/editor/maps/:id/edits`
+
+读取 v2 覆盖层 `edits.json`（原始 `props.json` / `architecture.json` 永远不改）：
+
+```json
+{
+  "ok": true,
+  "mapId": "island-01",
+  "file": "D:\\repo\\src\\config\\maps\\island-01\\edits.json",
+  "relativeFile": "island-01/edits.json",
+  "version": 1,
+  "edits": [
+    { "target": "island.flora.jungleTrees:0", "x": 12.5, "z": -7.5, "ry": 1.25, "s": 2 },
+    { "target": "island.shore.canoes:0", "removed": true }
+  ],
+  "extras": [
+    { "target": "island.flora.bambooClumps", "from": 0, "x": -10, "z": 4, "ry": 0.5, "s": 1.25 }
+  ]
+}
+```
+
+- 文件不存在 → `edits: []`、`extras: []`、`version: 1`，**不会创建文件**。
+- 文件损坏（非 JSON / 顶层不是对象 / `edits` 或 `extras` 不是数组 / 条目结构不合法 /
+  超过 5000 / 500 条）→ **500 `BAD_EDITS_FILE`**（带 `issues`）。与 placements 一样，
+  绝不把损坏文件当空数据返回，避免编辑器保存时覆盖掉原始覆盖层。
+- 已有条目按原样规范化返回（只保留已知字段；`removed` 可为 `true`/`false`）。
+
+### `PUT /api/editor/maps/:id/edits`
+
+请求体（字段都是可选的，缺省为 `1` / `[]` / `[]`）：
+
+```json
+{
+  "version": 1,
+  "edits": [
+    { "target": "props.crates:3", "x": 1.25, "z": -3.5, "ry": 0.5, "s": 1.25 },
+    { "target": "props.looseCrates:0", "removed": true }
+  ],
+  "extras": [
+    { "target": "props.crates", "from": 3, "x": 5, "z": 8, "ry": 0.25, "s": 1.5 }
+  ]
+}
+```
+
+成功响应（`count` = edits 条数，`extras` = extras 条数，`bytes` = 文件 UTF-8 字节数）：
+
+```json
+{
+  "ok": true,
+  "mapId": "island-01",
+  "file": "D:\\repo\\src\\config\\maps\\island-01\\edits.json",
+  "relativeFile": "island-01/edits.json",
+  "count": 2,
+  "extras": 1,
+  "bytes": 412
+}
+```
+
+- 校验通过后**原子写** `<mapsRoot>/<id>/edits.json`：同目录 `.edits.json.<pid>.<random>.tmp`
+  → `fsync` → `rename`；序列化 2 空格、顶层字段顺序 `version,edits,extras`、edit 条目
+  `target,x,z,ry,s[,removed]`、extra 条目 `target,from,x,z,ry,s`、结尾恰好一个换行。
+- 语义校验使用**沙箱地图的原始数据**：读 `<mapsRoot>/<id>/map.json` 声明的地图部件（忽略
+  `edits` / `placements` 部件），跑对应 format adapter 的 `normalize()`，再
+  `listEditableObjects()` 得到合法的类别 / 索引范围 / 能力表。原始 JSON 与 `edits.json`
+  都不需要存在于沙箱的其它位置。
+- 校验失败**不会写盘**，失败响应带 `{ ok:false, error, code, issues:[{index,field,message}] }`。
+
 ### 校验规则（PUT 与 GET 读旧文件共用）
+
+placements：
 
 | 规则 | 失败 |
 | --- | --- |
@@ -171,9 +253,29 @@ npm run qa:editor-api    # = node scripts/map-editor-api-test.mjs
 | `y`：可选（默认 0），有限 number，范围 `[-500, 500]` | 400 `INVALID_PLACEMENTS` |
 | `ry`：可选（默认 0），任意有限 number（弧度） | 400 `INVALID_PLACEMENTS` |
 | `s`：可选（默认 1），有限 number，范围 `[0.05, 10]` | 400 `INVALID_PLACEMENTS` |
+
+edits（v2）：
+
+| 规则 | 失败 |
+| --- | --- |
+| 请求体必须是 JSON 对象，只允许 `version` / `edits` / `extras` | 400 `BAD_BODY` |
+| `version` 可选，必须正整数 | 400 `BAD_BODY` |
+| `edits` / `extras` 可选，必须是数组（`edits` ≤ 5000，`extras` ≤ 500） | 400 `BAD_EDITS` / `BAD_EXTRAS` |
+| edit 条目只允许 `target,x,z,ry,s,removed` 且至少含一个改动字段；extra 条目只允许 `target,from,x,z,ry,s`，`from` 与 `x`/`z` 必填 | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| edit `target` = `<categoryId>:<index>`（索引非负整数、无前导零）；extra `target` = 裸 categoryId | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| 同一 `target` 在 `edits` 中重复 | 400 `INVALID_EDITS` |
+| `target` 的 category 不存在于该地图 / index 超出该类别原始对象数 | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| 只接受类别支持的字段：`ry` 需 `supports.yaw`，`s` 需 `supports.scale`，`removed` 需 `supports.remove`，extras 需 `supports.duplicate`（能力表来自 `src/world/data/editable.js`；hero 只有移动，路灯/沙袋等 tuple 类别无 yaw/scale） | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| `x` / `z` 有限且 `[-500, 500]`；`s` 有限且 `[0.05, 10]`；`ry` 任意有限；`removed` 必须是 boolean | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+
+通用：
+
+| 规则 | 失败 |
+| --- | --- |
 | JSON 语法错误 | 400 `BAD_JSON` |
 | 请求体 > 1 MiB | 413 `BODY_TOO_LARGE` |
 | 地图目录不存在 / 没有 `map.json` | 404 `UNKNOWN_MAP` |
+| 地图部件损坏 / format 不支持（edits 校验需要原始数据） | 500 `BAD_MAP_DATA` |
 | map id 非法（编码错误、含 `/` `\` `..`、绝对路径等） | 400 `BAD_MAP_ID` |
 | 路径存在但不匹配任何 /api/editor 路由 | 404 `NOT_FOUND` |
 | 方法不支持（POST / DELETE / PATCH …） | 405 `METHOD_NOT_ALLOWED` + `Allow` 头 |
@@ -188,14 +290,16 @@ npm run qa:editor-api    # = node scripts/map-editor-api-test.mjs
 - **只监听回环地址**：独立进程固定 `127.0.0.1`；Vite 挂载时沿用 Vite 的
   `server.host: '127.0.0.1'`，且 Vite 的 Host 校验中间件先于本中间件执行。
   绝不要把 5280 / 5199 暴露到公网或容器外网卡。
-- **可写面只有一个文件**：`<mapsRoot>/<mapId>/placements.json`；不存在任何通用写文件、
-  删除、重命名接口。
+- **可写面只有两个文件**：`<mapsRoot>/<mapId>/placements.json` 与
+  `<mapsRoot>/<mapId>/edits.json`；不存在任何通用写文件、删除、重命名接口。
 - **map id 白名单**：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，先 URL 解码再校验；
   含分隔符、`..`、盘符/绝对路径的输入直接 400。解析出的路径还会做一次
   「必须在 maps 根内」的检查。
 - **符号链接防护**：地图目录 canonical path（`realpath`）必须仍在 canonical maps 根内，
-  防止沙箱里的 symlink 把读写带到仓库外；`placements.json` 必须是普通文件（拒绝 symlink /
-  目录），写入用 `rename` 替换目标本身，不会跟随链接写到他处。
+  防止沙箱里的 symlink 把读写带到仓库外；`placements.json` / `edits.json` 必须是普通文件
+  （拒绝 symlink / 目录），写入用 `rename` 替换目标本身，不会跟随链接写到他处。
+- **edits target 不是白名单常量**：每次 PUT 都从 `<mapsRoot>/<id>/` 读回原始地图部件并
+  重新 normalize 枚举，只有真实存在且类别能力允许的目标才能写入。
 - **地图必须真实存在**：`map.json` 校验通过后才允许读写，不能凭空创建地图文件夹。
 - **不泄露目录内容**：`GET /maps` 只返回含 `map.json` 的子目录的 id/name/subtitle/format，
   不返回任意文件/路径列表；错误信息不含堆栈（未知异常只回 500 通用文案，细节打服务端日志）。
@@ -228,12 +332,18 @@ const { server, port } = await startEditorServer({ port: 5280, mapsRoot });
 | 400 `BAD_MAP_ID` | map id 里带了路径分隔符 / `..` / 非 ASCII；只允许字母数字与 `._-`。 |
 | 404 `UNKNOWN_MAP` | maps 根下没有该目录，或目录里缺 `map.json`；`MAP_EDITOR_MAPS_ROOT` 指错也会这样。 |
 | 500 `BAD_PLACEMENTS_FILE` | 磁盘上的 `placements.json` 被手工改坏；按错误里的 `issues` 修文件，或从 git 恢复。 |
+| 500 `BAD_EDITS_FILE` | 磁盘上的 `edits.json` 被手工改坏（非 JSON / 结构不合法）；按 `issues` 修文件，或恢复为空覆盖层 `{"version":1,"edits":[],"extras":[]}`。 |
+| 500 `BAD_MAP_DATA` | edits 校验需要读沙箱地图的原始部件，但 `map.json` 声明的地图部件缺失/损坏；把 `src/config/maps/<id>/` 的部件拷进沙箱。 |
+| edits PUT 全部 400 `INVALID_EDITS` | target 的类别/索引不在**原始**地图数据里：索引按原始数组顺序，且类别能力表见 `src/config/maps` 当前数据；不要用已被 edits 应用过的索引。 |
 | `EADDRINUSE`（独立进程） | 5280 被占用；Vite 模式不占 5280，用 `npm run dev:tools` 即可。 |
 | 保存成功但真实游戏地图没变 | 检查 `GET /health` 的 `mapsRoot`：可能连的是 QA 沙箱（`.scratch/...`）而不是 `src/config/maps`。 |
 
-## 非目标（v1）
+## 非目标
 
 - 不做鉴权、不做多人协作、不做远端部署。
-- 不写 `map.json` / `terrain.json` / `props.json` 等其它地图部件，也不改已有 `props.json` 布局。
+- 不写 `map.json` / `terrain.json` / `props.json` 等其它地图部件，也不改已有 `props.json` /
+  `architecture.json` 布局：v2 的修改只写覆盖层 `edits.json`。
 - 不做模型 id 白名单校验（Node 侧没有模型清单；UI 只展示可放置模型）。
+- v2 不可编辑的对象（程序化结构 / 地面散件 / 贴花等）在 `edits.json` 里也没有 target：
+  写入会被 400 拒绝，游戏侧也会安全忽略（见 `MAP_EDITOR_V2_SPEC.md` §7）。
 - 不做撤销栈 / 自动保存：只有显式 SAVE 一次 PUT。

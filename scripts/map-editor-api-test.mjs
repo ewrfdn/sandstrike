@@ -4,19 +4,29 @@
  * Pure Node (no Playwright, no extra dependencies): starts the editor server from
  * `dev_tools/server/index.mjs` on an ephemeral port against a throw-away sandbox
  * under `.scratch/map-editor-api-test/<uuid>/`, then exercises the HTTP contract
- * from `dev_tools/MAP_EDITOR_SPEC.md` §4:
+ * from `dev_tools/MAP_EDITOR_SPEC.md` §4 and `dev_tools/MAP_EDITOR_V2_SPEC.md` §5:
  *
  *   - discovery (health, maps list, manifest metadata, folder filtering)
  *   - reading `placements.json` (missing → []; existing → normalised values)
- *   - saving (payload validation, exact stable file bytes, no temp leftovers,
- *     round-trip GET, overwrite, version passthrough)
- *   - validation failures (model / coordinates / scale / rotation / unknown field
- *     / array shape / >2000 entries / body shape / malformed JSON)
+ *   - saving placements (payload validation, exact stable file bytes, no temp
+ *     leftovers, round-trip GET, overwrite, version passthrough)
+ *   - v2 `edits.json`: GET missing → empty arrays without creating the file,
+ *     PUT overrides/removals/duplicates, exact stable bytes and key order,
+ *     round-trip GET, overwrite of an existing/corrupt file
+ *   - v2 edits validation: unknown category, out-of-range/non-integer index,
+ *     unsupported yaw/scale/remove per category (lampPosts / barrels / hero),
+ *     duplicate targets, duplicate-unsupported extras, numeric ranges, unknown
+ *     fields, body shape/limits, malformed/oversized bodies (each failure leaves
+ *     the previous file byte-identical)
+ *   - corrupt `edits.json` → 500 BAD_EDITS_FILE (never silently "empty")
  *   - unknown maps, path-traversal attempts (must not create files outside the
  *     maps root), 405s, unknown routes, non-API pass-through
  *   - `MAP_EDITOR_MAPS_ROOT` override
  *
- * The real `src/config/maps` is never touched: the server under test always gets
+ * The sandbox maps are realistic copies of the real `src/config/maps/outpost-07`
+ * (v1) / `island-01` (v2) parts, because the edits API validates every target
+ * against the pristine map data via the real format adapters + editable registry.
+ * The real `src/config/maps` is never written: the server under test always gets
  * an explicit sandbox `mapsRoot` (the env override test points at the sandbox too).
  *
  * Run from the repository root:
@@ -35,11 +45,15 @@ import { createEditorApi, startEditorServer } from '../dev_tools/server/index.mj
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRATCH_ROOT = path.join(REPO_ROOT, '.scratch', 'map-editor-api-test');
+/** Real maps copied into the sandbox (never modified) to give the edits API real data. */
+const REAL_MAPS_ROOT = path.join(REPO_ROOT, 'src', 'config', 'maps');
 
 const ALPHA_ID = 'alpha-01';
 const BETA_ID = 'beta-02';
 const ALPHA_PATH = `/api/editor/maps/${ALPHA_ID}/placements`;
 const BETA_PATH = `/api/editor/maps/${BETA_ID}/placements`;
+const ALPHA_EDITS_PATH = `/api/editor/maps/${ALPHA_ID}/edits`;
+const BETA_EDITS_PATH = `/api/editor/maps/${BETA_ID}/edits`;
 
 let baseUrl = '';
 let checksPassed = 0;
@@ -83,6 +97,29 @@ function assertErrorBody(response, expectedCode) {
   if (expectedCode) assert.equal(response.json.code, expectedCode, `error code should be ${expectedCode} — ${response.text}`);
 }
 
+/**
+ * Assert the error body carries an `issues` array. `field` may be a field name to match,
+ * `null` to only require a non-empty array, or `undefined` to skip the issue check.
+ */
+function assertIssuesInclude(response, field) {
+  if (field === undefined) return;
+  const issues = response.json?.issues;
+  assert.ok(Array.isArray(issues) && issues.length > 0, `expected a non-empty issues array — ${response.text}`);
+  if (field === null) return;
+  assert.ok(
+    issues.some((issue) => issue && issue.field === field),
+    `expected an issue for field "${field}" — ${response.text}`,
+  );
+}
+
+/** Assert the given quoted field names appear once, in exactly this order. */
+function assertFieldOrder(block, fields) {
+  const positions = fields.map((field) => block.indexOf(field));
+  assert.ok(positions.every((position) => position >= 0), `missing field in: ${block}`);
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b), `field order must be ${fields.join(',')}`);
+  assert.equal(new Set(positions).size, fields.length, 'fields must be unique');
+}
+
 /** Minimal fetch wrapper that also returns parsed JSON. */
 async function request(pathname, { method = 'GET', body, headers = {} } = {}) {
   const init = { method, headers: { ...headers } };
@@ -115,9 +152,41 @@ function closeServer(server) {
 
 const fileBytes = (target) => fsp.readFile(target);
 
+const readJsonFile = async (target) => JSON.parse(await fsp.readFile(target, 'utf8'));
+
 /* ------------------------------------------------------------------------- */
 /* Sandbox                                                                   */
 /* ------------------------------------------------------------------------- */
+
+/**
+ * Copy one real map's authoring parts (map.json + terrain/environment/architecture/
+ * props/dressing/spawns) into the sandbox, rewriting only the manifest identity.
+ * `placements.json` / `edits.json` are intentionally not copied: the edit API
+ * validates `edits.json` targets against the pristine map data, and several tests
+ * start from "file missing".
+ */
+async function copyRealisticMap(sourceId, targetDir, overrides) {
+  const sourceDir = path.join(REAL_MAPS_ROOT, sourceId);
+  const manifest = await readJsonFile(path.join(sourceDir, 'map.json'));
+  const parts = manifest.parts && typeof manifest.parts === 'object' ? manifest.parts : {};
+  const copied = [];
+  for (const [part, reference] of Object.entries(parts)) {
+    if (part === 'placements' || part === 'edits') continue;
+    if (typeof reference !== 'string' || reference.length === 0) continue;
+    try {
+      await fsp.copyFile(path.join(sourceDir, reference), path.join(targetDir, reference));
+      copied.push(reference);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  }
+  // Keep the declared `edits` / `placements` part references in the manifest: the server
+  // must tolerate declared parts whose files do not exist (they are never fed to the
+  // format adapter for target enumeration), and GET/PUT on those routes is independent.
+  const sandboxManifest = { ...manifest, ...overrides };
+  await fsp.writeFile(path.join(targetDir, 'map.json'), `${JSON.stringify(sandboxManifest, null, 2)}\n`, 'utf8');
+  return { manifest: sandboxManifest, copied };
+}
 
 async function createSandbox() {
   const sandbox = path.join(SCRATCH_ROOT, crypto.randomUUID());
@@ -130,18 +199,12 @@ async function createSandbox() {
   await fsp.mkdir(betaDir, { recursive: true });
   await fsp.mkdir(notAMapDir, { recursive: true });
 
-  // alpha-01: manifest only — `placements.json` is intentionally missing.
-  await fsp.writeFile(
-    path.join(alphaDir, 'map.json'),
-    `${JSON.stringify({ format: 'sandstrike/map@2', id: ALPHA_ID, name: 'ALPHA ONE', subtitle: 'sandbox map' }, null, 2)}\n`,
-    'utf8',
-  );
-  // beta-02: manifest + an existing authored placements file (overwrite target).
-  await fsp.writeFile(
-    path.join(betaDir, 'map.json'),
-    `${JSON.stringify({ format: 'sandstrike/map@1', id: BETA_ID, name: 'BETA TWO', subtitle: 'existing placements' }, null, 2)}\n`,
-    'utf8',
-  );
+  // alpha-01: realistic `sandstrike/map@1` copy of outpost-07 — no placements.json /
+  // edits.json, so both "missing file" contracts are exercised on it.
+  const alphaCopy = await copyRealisticMap('outpost-07', alphaDir, { id: ALPHA_ID, name: 'ALPHA ONE', subtitle: 'sandbox map' });
+  // beta-02: realistic `sandstrike/map@2` copy of island-01 + an existing authored
+  // placements file (overwrite target).
+  await copyRealisticMap('island-01', betaDir, { id: BETA_ID, name: 'BETA TWO', subtitle: 'existing placements' });
   await fsp.writeFile(
     path.join(betaDir, 'placements.json'),
     `${JSON.stringify(
@@ -154,7 +217,24 @@ async function createSandbox() {
   // Folder without map.json: must not show up in GET /maps.
   await fsp.writeFile(path.join(notAMapDir, 'terrain.json'), '{}\n', 'utf8');
 
-  return { sandbox, mapsRoot, alphaDir, betaDir, notAMapDir };
+  // Authoritative original counts straight from the copied authoring JSON: the edit API
+  // indexes into the ORIGINAL layout order, so these are the valid index ranges.
+  const alphaProps = await readJsonFile(path.join(alphaDir, 'props.json'));
+  const betaProps = await readJsonFile(path.join(betaDir, 'props.json'));
+  const betaArchitecture = await readJsonFile(path.join(betaDir, 'architecture.json'));
+  const counts = {
+    crates: alphaProps.crates.length,
+    looseCrates: alphaProps.looseCrates.length,
+    barrels: alphaProps.barrels.length,
+    lampPosts: alphaProps.lampPosts.length,
+    islandJungleTrees: betaProps.flora.jungleTrees.length,
+    islandBambooClumps: betaProps.flora.bambooClumps.length,
+    islandHuts: betaArchitecture.village.huts.length,
+    islandCanoes: betaArchitecture.shore.canoes.length,
+    islandReuseCrates: betaProps.reuse.crates.length,
+  };
+
+  return { sandbox, mapsRoot, alphaDir, betaDir, notAMapDir, counts, alphaAuthoringFiles: alphaCopy.copied };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -184,6 +264,75 @@ async function main() {
 
   const betaInitialPlacements = [{ model: 'crate', x: 1.5, y: 0, z: -2.25, ry: 0.5, s: 1.5 }];
   const betaOverwritePlacements = [{ model: 'tower', x: 10, y: 2, z: 10, ry: -0.5, s: 0.5 }];
+
+  const alphaEditsFile = path.join(sandboxInfo.alphaDir, 'edits.json');
+  const betaEditsFile = path.join(sandboxInfo.betaDir, 'edits.json');
+
+  // ---------------------------------------------------------------- v1 edits
+  // Deliberately unordered payload keys prove the server re-serialises entries in the
+  // canonical order (edits target,x,z,ry,s[,removed] / extras target,from,x,z,ry,s).
+  const alphaEditsPayload = {
+    version: 1,
+    edits: [
+      { target: 'props.crates:3', ry: 0.5, z: -3.5, s: 1.25, x: 1.25 },
+      { target: 'props.barrels:0', z: 6, x: -4, ry: 2.5 }, // barrels: yaw yes, scale no
+      { target: 'props.looseCrates:0', removed: true },
+      { target: 'props.lampPosts:2', x: 12, z: -8 }, // move-only tuple category
+      { target: 'hero.truck:0', ry: 0.75 }, // hero truck supports yaw
+    ],
+    extras: [
+      { target: 'props.crates', ry: 0.25, from: 3, s: 1.5, x: 5, z: 8 },
+      { from: 1, target: 'props.looseCrates', x: 2, z: -2, ry: 0, s: 1 },
+    ],
+  };
+  const alphaExpectedEdits = {
+    version: 1,
+    edits: [
+      { target: 'props.crates:3', x: 1.25, z: -3.5, ry: 0.5, s: 1.25 },
+      { target: 'props.barrels:0', x: -4, z: 6, ry: 2.5 },
+      { target: 'props.looseCrates:0', removed: true },
+      { target: 'props.lampPosts:2', x: 12, z: -8 },
+      { target: 'hero.truck:0', ry: 0.75 },
+    ],
+    extras: [
+      { target: 'props.crates', from: 3, x: 5, z: 8, ry: 0.25, s: 1.5 },
+      { target: 'props.looseCrates', from: 1, x: 2, z: -2, ry: 0, s: 1 },
+    ],
+  };
+  const alphaExpectedEditsText = `${JSON.stringify(alphaExpectedEdits, null, 2)}\n`;
+  const alphaExpectedEditsBytes = Buffer.from(alphaExpectedEditsText, 'utf8');
+
+  // ---------------------------------------------------------------- v2 edits
+  // Island categories all support yaw+scale+remove+duplicate; hero.campfire is move-only.
+  const betaEditsPayload = {
+    version: 1,
+    edits: [
+      { target: 'island.flora.jungleTrees:0', s: 2, ry: 1.25, x: 12.5, z: -7.5 },
+      { target: 'island.village.huts:0', ry: -0.5, x: 3, z: 4 },
+      { target: 'island.shore.canoes:0', removed: true },
+      { target: 'reuse.crates:0', ry: 0.25, s: 0.75, x: 0, z: 0 },
+    ],
+    extras: [
+      { target: 'island.flora.bambooClumps', from: 0, x: -10, z: 4, ry: 0.5, s: 1.25 },
+      { target: 'reuse.crates', from: 1, x: 6, z: -6, ry: 0, s: 1 },
+    ],
+  };
+  const betaExpectedEdits = {
+    version: 1,
+    edits: [
+      { target: 'island.flora.jungleTrees:0', x: 12.5, z: -7.5, ry: 1.25, s: 2 },
+      { target: 'island.village.huts:0', x: 3, z: 4, ry: -0.5 },
+      { target: 'island.shore.canoes:0', removed: true },
+      { target: 'reuse.crates:0', x: 0, z: 0, ry: 0.25, s: 0.75 },
+    ],
+    extras: [
+      { target: 'island.flora.bambooClumps', from: 0, x: -10, z: 4, ry: 0.5, s: 1.25 },
+      { target: 'reuse.crates', from: 1, x: 6, z: -6, ry: 0, s: 1 },
+    ],
+  };
+  const betaExpectedEditsText = `${JSON.stringify(betaExpectedEdits, null, 2)}\n`;
+  const betaExpectedEditsBytes = Buffer.from(betaExpectedEditsText, 'utf8');
+  const emptyEditsText = `${JSON.stringify({ version: 1, edits: [], extras: [] }, null, 2)}\n`;
 
   let server = null;
   try {
@@ -229,8 +378,8 @@ async function main() {
       const response = await request('/api/editor/maps');
       const alpha = response.json.maps.find((map) => map.id === ALPHA_ID);
       const beta = response.json.maps.find((map) => map.id === BETA_ID);
-      assert.deepEqual(alpha, { id: ALPHA_ID, name: 'ALPHA ONE', subtitle: 'sandbox map', format: 'sandstrike/map@2' });
-      assert.deepEqual(beta, { id: BETA_ID, name: 'BETA TWO', subtitle: 'existing placements', format: 'sandstrike/map@1' });
+      assert.deepEqual(alpha, { id: ALPHA_ID, name: 'ALPHA ONE', subtitle: 'sandbox map', format: 'sandstrike/map@1' });
+      assert.deepEqual(beta, { id: BETA_ID, name: 'BETA TWO', subtitle: 'existing placements', format: 'sandstrike/map@2' });
     });
 
     /* --------------------------------------------------------------- */
@@ -285,7 +434,8 @@ async function main() {
 
     await check('PUT created exactly one placements.json, no temp leftovers', async () => {
       const entries = (await fsp.readdir(sandboxInfo.alphaDir)).sort();
-      assert.deepEqual(entries, ['map.json', 'placements.json'], `unexpected files: ${fmt(entries)}`);
+      const expected = [...sandboxInfo.alphaAuthoringFiles, 'map.json', 'placements.json'].sort();
+      assert.deepEqual(entries, expected, `unexpected files: ${fmt(entries)}`);
       assert.deepEqual(entries.filter((entry) => entry.endsWith('.tmp')), [], 'atomic temp files must be renamed away');
     });
 
@@ -386,10 +536,10 @@ async function main() {
       assertErrorBody(response, 'BODY_TOO_LARGE');
     });
 
-    await check('failed PUTs never touched the saved file', async () => {
+    await check('failed PUTs never touched the saved placements file', async () => {
       assert.equal(await fsp.readFile(alphaPlacementsFile, 'utf8'), validAlphaTextAfterSave);
       const entries = (await fsp.readdir(sandboxInfo.alphaDir)).sort();
-      assert.deepEqual(entries, ['map.json', 'placements.json'], `unexpected files after invalid PUTs: ${fmt(entries)}`);
+      assert.deepEqual(entries.filter((entry) => entry.endsWith('.tmp')), [], `unexpected temp files: ${fmt(entries)}`);
     });
 
     /* --------------------------------------------------------------- */
@@ -506,7 +656,425 @@ async function main() {
     });
 
     /* --------------------------------------------------------------- */
-    section('[6] configuration');
+    section('[6] edits.json: reading and saving (v2 override layer)');
+    /* --------------------------------------------------------------- */
+
+    const counts = sandboxInfo.counts;
+
+    await check('GET missing edits.json → empty arrays, version 1', async () => {
+      const response = await request(ALPHA_EDITS_PATH);
+      assertStatus(response, 200, 'GET missing edits');
+      assert.deepEqual(response.json, {
+        ok: true,
+        mapId: ALPHA_ID,
+        file: alphaEditsFile,
+        relativeFile: `${ALPHA_ID}/edits.json`,
+        version: 1,
+        edits: [],
+        extras: [],
+      });
+    });
+
+    await check('GET missing edits.json does not create the file', async () => {
+      await assert.rejects(fileBytes(alphaEditsFile), /ENOENT/, 'GET must never create edits.json');
+    });
+
+    await check('PUT edits with an unknown target is rejected before creating the file', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: 'props.nope:0', x: 1, z: 2 }] },
+      });
+      assertStatus(response, 400, 'PUT unknown edits target');
+      assertErrorBody(response, 'INVALID_EDITS');
+      assertIssuesInclude(response, 'target');
+      await assert.rejects(fileBytes(alphaEditsFile), /ENOENT/, 'a rejected PUT must not create edits.json');
+    });
+
+    await check('PUT valid v1 edits → ok metadata (count/extras/bytes)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: alphaEditsPayload });
+      assertStatus(response, 200, 'PUT valid edits');
+      assert.deepEqual(response.json, {
+        ok: true,
+        mapId: ALPHA_ID,
+        file: alphaEditsFile,
+        relativeFile: `${ALPHA_ID}/edits.json`,
+        count: 5,
+        extras: 2,
+        bytes: alphaExpectedEditsBytes.length,
+      });
+    });
+
+    await check('written edits.json is byte-stable (2-space, canonical key order, one newline)', async () => {
+      const actual = await fileBytes(alphaEditsFile);
+      assert.deepEqual(actual, alphaExpectedEditsBytes, `unexpected file bytes:\n${actual.toString('utf8')}`);
+      const text = actual.toString('utf8');
+      assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'), 'file must end with exactly one newline');
+      assert.ok(
+        text.startsWith('{\n  "version": 1,\n  "edits": [\n'),
+        `unexpected top-level order/formatting:\n${text.slice(0, 80)}`,
+      );
+      const editsBlock = text.slice(text.indexOf('"edits"'), text.indexOf('"extras"'));
+      assertFieldOrder(editsBlock, ['"target"', '"x"', '"z"', '"ry"', '"s"']);
+      const extrasBlock = text.slice(text.indexOf('"extras"'));
+      assertFieldOrder(extrasBlock, ['"target"', '"from"', '"x"', '"z"', '"ry"', '"s"']);
+      // Pure-removal entries carry no transform fields: `{ target, removed }`.
+      assert.ok(
+        /"target": "props\.looseCrates:0",\s*\n\s*"removed": true/.test(text),
+        `removal entry key order should be target,removed:\n${text}`,
+      );
+    });
+
+    await check('saving edits.json created exactly one file, no temp leftovers', async () => {
+      const entries = (await fsp.readdir(sandboxInfo.alphaDir)).sort();
+      const expected = [...sandboxInfo.alphaAuthoringFiles, 'edits.json', 'map.json', 'placements.json'].sort();
+      assert.deepEqual(entries, expected, `unexpected files after edits PUT: ${fmt(entries)}`);
+      assert.deepEqual(entries.filter((entry) => entry.endsWith('.tmp')), [], 'atomic temp files must be renamed away');
+    });
+
+    await check('GET edits.json round-trip matches the saved override layer', async () => {
+      const response = await request(ALPHA_EDITS_PATH);
+      assertStatus(response, 200, 'GET edits round-trip');
+      assert.deepEqual(response.json, {
+        ok: true,
+        mapId: ALPHA_ID,
+        file: alphaEditsFile,
+        relativeFile: `${ALPHA_ID}/edits.json`,
+        version: 1,
+        edits: alphaExpectedEdits.edits,
+        extras: alphaExpectedEdits.extras,
+      });
+    });
+
+    await check('saving edits.json never touches placements.json', async () => {
+      assert.equal(await fsp.readFile(alphaPlacementsFile, 'utf8'), validAlphaTextAfterSave);
+    });
+
+    await check('PUT valid v2 (island) edits → ok metadata', async () => {
+      const response = await request(BETA_EDITS_PATH, { method: 'PUT', body: betaEditsPayload });
+      assertStatus(response, 200, 'PUT valid island edits');
+      assert.deepEqual(response.json, {
+        ok: true,
+        mapId: BETA_ID,
+        file: betaEditsFile,
+        relativeFile: `${BETA_ID}/edits.json`,
+        count: 4,
+        extras: 2,
+        bytes: betaExpectedEditsBytes.length,
+      });
+    });
+
+    await check('written island edits.json is byte-stable', async () => {
+      const actual = await fileBytes(betaEditsFile);
+      assert.deepEqual(actual, betaExpectedEditsBytes, `unexpected file bytes:\n${actual.toString('utf8')}`);
+    });
+
+    await check('GET v2 edits.json round-trip matches', async () => {
+      const response = await request(BETA_EDITS_PATH);
+      assertStatus(response, 200, 'GET island edits round-trip');
+      assert.deepEqual(response.json.edits, betaExpectedEdits.edits);
+      assert.deepEqual(response.json.extras, betaExpectedEdits.extras);
+    });
+
+    /* --------------------------------------------------------------- */
+    section('[7] edits validation (400, file untouched)');
+    /* --------------------------------------------------------------- */
+
+    const validAlphaEditsTextAfterSave = await fsp.readFile(alphaEditsFile, 'utf8');
+    const validBetaEditsTextAfterSave = await fsp.readFile(betaEditsFile, 'utf8');
+    const validAlphaPlacementsTextAfterSave = await fsp.readFile(alphaPlacementsFile, 'utf8');
+
+    const invalidEditPayloads = [
+      // ------------------------------------------------- target resolution
+      ['unknown category', { edits: [{ target: 'props.nope:0', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      ['non-editable architecture array', { edits: [{ target: 'architecture.walls:0', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      [
+        'index at category length',
+        { edits: [{ target: `props.crates:${counts.crates}`, x: 0, z: 0 }] },
+        'INVALID_EDITS',
+        'target',
+      ],
+      ['non-integer index', { edits: [{ target: 'props.crates:1.5', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      ['negative index', { edits: [{ target: 'props.crates:-1', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      ['target without index', { edits: [{ target: 'props.crates', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      ['non-string target', { edits: [{ target: 12, x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+      ['duplicate edit target', {
+        edits: [{ target: 'props.crates:1', x: 0, z: 0 }, { target: 'props.crates:1', x: 1, z: 1 }],
+      }, 'INVALID_EDITS', 'target'],
+      // --------------------------------------------------- capabilites
+      ['unsupported yaw on lamp post', { edits: [{ target: 'props.lampPosts:0', ry: 0.5 }] }, 'INVALID_EDITS', 'ry'],
+      ['unsupported scale on barrel', { edits: [{ target: 'props.barrels:0', s: 2 }] }, 'INVALID_EDITS', 's'],
+      ['removal of a hero prop', { edits: [{ target: 'hero.well:0', removed: true }] }, 'INVALID_EDITS', 'removed'],
+      ['yaw on a move-only hero prop', { edits: [{ target: 'hero.well:0', ry: 1 }] }, 'INVALID_EDITS', 'ry'],
+      // ----------------------------------------------------- field shapes
+      ['unknown edit field', { edits: [{ target: 'props.crates:0', x: 0, z: 0, y: 1 }] }, 'INVALID_EDITS', 'y'],
+      ['edit with no fields', { edits: [{ target: 'props.crates:0' }] }, 'INVALID_EDITS', null],
+      ['edit that is not an object', { edits: [[]] }, 'INVALID_EDITS', null],
+      ['x above +500', { edits: [{ target: 'props.crates:0', x: 500.001, z: 0 }] }, 'INVALID_EDITS', 'x'],
+      ['z below -500', { edits: [{ target: 'props.crates:0', x: 0, z: -501 }] }, 'INVALID_EDITS', 'z'],
+      ['scale below 0.05', { edits: [{ target: 'props.crates:0', x: 0, z: 0, s: 0.01 }] }, 'INVALID_EDITS', 's'],
+      ['scale above 10', { edits: [{ target: 'props.crates:0', x: 0, z: 0, s: 10.01 }] }, 'INVALID_EDITS', 's'],
+      ['non-finite yaw', { edits: [{ target: 'props.crates:0', ry: null }] }, 'INVALID_EDITS', 'ry'],
+      ['removed not boolean', { edits: [{ target: 'props.looseCrates:0', removed: 'yes' }] }, 'INVALID_EDITS', 'removed'],
+      // --------------------------------------------------------- extras
+      ['extras not an array', { extras: {} }, 'BAD_EXTRAS', undefined],
+      ['unknown extras category', { extras: [{ target: 'props.nope', from: 0, x: 0, z: 0 }] }, 'INVALID_EXTRAS', 'target'],
+      ['duplicate-unsupported hero extras', { extras: [{ target: 'hero.well', from: 0, x: 0, z: 0 }] }, 'INVALID_EXTRAS', 'target'],
+      [
+        'extras from at category length',
+        { extras: [{ target: 'props.crates', from: counts.crates, x: 0, z: 0 }] },
+        'INVALID_EXTRAS',
+        'from',
+      ],
+      ['extras from negative', { extras: [{ target: 'props.crates', from: -1, x: 0, z: 0 }] }, 'INVALID_EXTRAS', 'from'],
+      ['extras from non-integer', { extras: [{ target: 'props.crates', from: 1.5, x: 0, z: 0 }] }, 'INVALID_EXTRAS', 'from'],
+      ['extras target with index', { extras: [{ target: 'props.crates:0', from: 0, x: 0, z: 0 }] }, 'INVALID_EXTRAS', 'target'],
+      ['extras missing x', { extras: [{ target: 'props.crates', from: 0, z: 0 }] }, 'INVALID_EXTRAS', 'x'],
+      ['extras missing z', { extras: [{ target: 'props.crates', from: 0, x: 0 }] }, 'INVALID_EXTRAS', 'z'],
+      [
+        'extras unsupported yaw on lamp post',
+        { extras: [{ target: 'props.lampPosts', from: 0, x: 0, z: 0, ry: 1 }] },
+        'INVALID_EXTRAS',
+        'ry',
+      ],
+      ['extras unknown field', { extras: [{ target: 'props.crates', from: 0, x: 0, z: 0, y: 1 }] }, 'INVALID_EXTRAS', 'y'],
+      // ----------------------------------------------------- body shape
+      ['edits not an array', { edits: 'nope' }, 'BAD_EDITS', undefined],
+      [
+        'too many edits (5001)',
+        { edits: Array.from({ length: 5001 }, () => ({ target: 'props.crates:0', x: 0, z: 0 })) },
+        'BAD_EDITS',
+        null,
+      ],
+      [
+        'too many extras (501)',
+        { extras: Array.from({ length: 501 }, () => ({ target: 'props.crates', from: 0, x: 0, z: 0 })) },
+        'BAD_EXTRAS',
+        null,
+      ],
+      ['unknown body field', { edits: [], extras: [], mapId: ALPHA_ID }, 'BAD_BODY', undefined],
+      ['non-integer version', { version: 'one', edits: [] }, 'BAD_BODY', undefined],
+      ['body that is not an object', [], 'BAD_BODY', undefined],
+    ];
+
+    for (const [name, payload, expectedCode, expectedField] of invalidEditPayloads) {
+      await check(`PUT edits rejects ${name}`, async () => {
+        const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: payload });
+        assertStatus(response, 400, `PUT edits ${name}`);
+        assertErrorBody(response, expectedCode);
+        assertIssuesInclude(response, expectedField);
+      });
+    }
+
+    const invalidIslandEditPayloads = [
+      ['removal of the island hero campfire', { edits: [{ target: 'hero.campfire:0', removed: true }] }, 'INVALID_EDITS', 'removed'],
+      [
+        'duplicate-unsupported island hero campfire',
+        { extras: [{ target: 'hero.campfire', from: 0, x: 0, z: 0 }] },
+        'INVALID_EXTRAS',
+        'target',
+      ],
+      [
+        'island index at category length',
+        { edits: [{ target: 'island.ruins.ruinTowers:1', x: 0, z: 0 }] },
+        'INVALID_EDITS',
+        'target',
+      ],
+      ['unsupported scale on island barrels', { edits: [{ target: 'reuse.barrels:0', s: 1.5 }] }, 'INVALID_EDITS', 's'],
+      ['v1-only category on a v2 map', { edits: [{ target: 'props.crates:0', x: 0, z: 0 }] }, 'INVALID_EDITS', 'target'],
+    ];
+
+    for (const [name, payload, expectedCode, expectedField] of invalidIslandEditPayloads) {
+      await check(`PUT island edits rejects ${name}`, async () => {
+        const response = await request(BETA_EDITS_PATH, { method: 'PUT', body: payload });
+        assertStatus(response, 400, `PUT island edits ${name}`);
+        assertErrorBody(response, expectedCode);
+        assertIssuesInclude(response, expectedField);
+      });
+    }
+
+    await check('PUT edits rejects malformed JSON body (400 BAD_JSON)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: '{ "edits": [' });
+      assertStatus(response, 400, 'PUT edits malformed JSON');
+      assertErrorBody(response, 'BAD_JSON');
+    });
+
+    await check('PUT edits rejects an empty request body (400 BAD_JSON)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: '' });
+      assertStatus(response, 400, 'PUT edits empty body');
+      assertErrorBody(response, 'BAD_JSON');
+    });
+
+    await check('PUT edits rejects a whitespace-only body (400 BAD_JSON)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: '   \n ' });
+      assertStatus(response, 400, 'PUT edits blank body');
+      assertErrorBody(response, 'BAD_JSON');
+    });
+
+    await check('PUT edits rejects oversized body (413) instead of buffering it', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: JSON.stringify({ edits: [], padding: 'x'.repeat(1200 * 1024) }),
+      });
+      assertStatus(response, 413, 'PUT edits oversized body');
+      assertErrorBody(response, 'BODY_TOO_LARGE');
+    });
+
+    await check('failed edits PUTs left both files byte-identical', async () => {
+      assert.equal(await fsp.readFile(alphaEditsFile, 'utf8'), validAlphaEditsTextAfterSave);
+      assert.equal(await fsp.readFile(betaEditsFile, 'utf8'), validBetaEditsTextAfterSave);
+      assert.equal(await fsp.readFile(alphaPlacementsFile, 'utf8'), validAlphaPlacementsTextAfterSave);
+      for (const dir of [sandboxInfo.alphaDir, sandboxInfo.betaDir]) {
+        const leftovers = (await fsp.readdir(dir)).filter((entry) => entry.endsWith('.tmp'));
+        assert.deepEqual(leftovers, [], `atomic temp files must be cleaned up in ${dir}`);
+      }
+    });
+
+    /* --------------------------------------------------------------- */
+    section('[8] edits.json corruption and security');
+    /* --------------------------------------------------------------- */
+
+    const restoreAlphaEdits = () => fsp.writeFile(alphaEditsFile, validAlphaEditsTextAfterSave, 'utf8');
+
+    await check('corrupt edits.json (invalid JSON) → 500 BAD_EDITS_FILE', async () => {
+      await fsp.writeFile(alphaEditsFile, '{ "edits": [', 'utf8');
+      try {
+        const response = await request(ALPHA_EDITS_PATH);
+        assertStatus(response, 500, 'GET corrupt edits JSON');
+        assertErrorBody(response, 'BAD_EDITS_FILE');
+      } finally {
+        await restoreAlphaEdits();
+      }
+    });
+
+    await check('edits.json with a non-array "edits" → 500 BAD_EDITS_FILE', async () => {
+      await fsp.writeFile(alphaEditsFile, `${JSON.stringify({ version: 1, edits: {}, extras: [] }, null, 2)}\n`, 'utf8');
+      try {
+        const response = await request(ALPHA_EDITS_PATH);
+        assertStatus(response, 500, 'GET edits with non-array edits');
+        assertErrorBody(response, 'BAD_EDITS_FILE');
+      } finally {
+        await restoreAlphaEdits();
+      }
+    });
+
+    await check('edits.json with an invalid entry → 500 BAD_EDITS_FILE + issues', async () => {
+      await fsp.writeFile(
+        alphaEditsFile,
+        `${JSON.stringify({ version: 1, edits: [{ target: 'props.crates:0', x: 'nope' }], extras: [] }, null, 2)}\n`,
+        'utf8',
+      );
+      try {
+        const response = await request(ALPHA_EDITS_PATH);
+        assertStatus(response, 500, 'GET edits with invalid entry');
+        assertErrorBody(response, 'BAD_EDITS_FILE');
+        assertIssuesInclude(response, 'x');
+      } finally {
+        await restoreAlphaEdits();
+      }
+    });
+
+    await check('edits.json must be a regular file (directory → 500 BAD_EDITS_FILE)', async () => {
+      const backup = path.join(sandboxInfo.sandbox, 'edits-backup.json');
+      await fsp.rename(alphaEditsFile, backup);
+      try {
+        await fsp.mkdir(alphaEditsFile);
+        const response = await request(ALPHA_EDITS_PATH);
+        assertStatus(response, 500, 'GET edits directory');
+        assertErrorBody(response, 'BAD_EDITS_FILE');
+      } finally {
+        await fsp.rmdir(alphaEditsFile).catch(() => {});
+        await fsp.rename(backup, alphaEditsFile);
+      }
+    });
+
+    await check('restored edits.json still round-trips', async () => {
+      const response = await request(ALPHA_EDITS_PATH);
+      assertStatus(response, 200, 'GET restored edits');
+      assert.deepEqual(response.json.edits, alphaExpectedEdits.edits);
+      assert.deepEqual(response.json.extras, alphaExpectedEdits.extras);
+    });
+
+    await check('GET/PUT unknown map edits → 404 UNKNOWN_MAP', async () => {
+      const getResponse = await request('/api/editor/maps/no-such-map/edits');
+      assertStatus(getResponse, 404, 'GET unknown map edits');
+      assertErrorBody(getResponse, 'UNKNOWN_MAP');
+      const putResponse = await request('/api/editor/maps/no-such-map/edits', { method: 'PUT', body: { edits: [] } });
+      assertStatus(putResponse, 404, 'PUT unknown map edits');
+      assertErrorBody(putResponse, 'UNKNOWN_MAP');
+    });
+
+    await check('edits path traversal GET/PUT → 400 BAD_MAP_ID, nothing written outside', async () => {
+      const traversal = `/api/editor/maps/${encodeURIComponent('../escape')}/edits`;
+      const getResponse = await request(traversal);
+      assertStatus(getResponse, 400, 'edits traversal GET');
+      assertErrorBody(getResponse, 'BAD_MAP_ID');
+      const putResponse = await request(traversal, { method: 'PUT', body: { edits: [] } });
+      assertStatus(putResponse, 400, 'edits traversal PUT');
+      assertErrorBody(putResponse, 'BAD_MAP_ID');
+      await assert.rejects(
+        fileBytes(path.join(sandboxInfo.sandbox, 'escape', 'edits.json')),
+        /ENOENT/,
+        'traversal PUT must not write outside the maps root',
+      );
+    });
+
+    await check('edits path traversal via backslash → 400 BAD_MAP_ID', async () => {
+      const response = await request('/api/editor/maps/..%5Cescape/edits');
+      assertStatus(response, 400, 'edits backslash traversal');
+      assertErrorBody(response, 'BAD_MAP_ID');
+    });
+
+    await check('POST/DELETE edits → 405 with Allow: GET, PUT', async () => {
+      const post = await request(ALPHA_EDITS_PATH, { method: 'POST', body: {} });
+      assertStatus(post, 405, 'POST edits');
+      assertErrorBody(post, 'METHOD_NOT_ALLOWED');
+      assert.equal(post.headers.get('allow'), 'GET, PUT');
+      const del = await request(ALPHA_EDITS_PATH, { method: 'DELETE' });
+      assertStatus(del, 405, 'DELETE edits');
+      assertErrorBody(del, 'METHOD_NOT_ALLOWED');
+      assert.equal(del.headers.get('allow'), 'GET, PUT');
+    });
+
+    await check('PUT edits with no edits/extras writes an empty override layer', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: {} });
+      assertStatus(response, 200, 'PUT empty edits');
+      assert.deepEqual(response.json, {
+        ok: true,
+        mapId: ALPHA_ID,
+        file: alphaEditsFile,
+        relativeFile: `${ALPHA_ID}/edits.json`,
+        count: 0,
+        extras: 0,
+        bytes: Buffer.byteLength(emptyEditsText, 'utf8'),
+      });
+      assert.equal(await fsp.readFile(alphaEditsFile, 'utf8'), emptyEditsText);
+      const roundTrip = await request(ALPHA_EDITS_PATH);
+      assertStatus(roundTrip, 200, 'GET empty edits');
+      assert.deepEqual(roundTrip.json.edits, []);
+      assert.deepEqual(roundTrip.json.extras, []);
+    });
+
+    await check('PUT edits accepts the last valid original index', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: `props.crates:${counts.crates - 1}`, x: 0, z: 0 }] },
+      });
+      assertStatus(response, 200, 'PUT max-index edit');
+      assert.equal(response.json.count, 1);
+      const written = JSON.parse(await fsp.readFile(alphaEditsFile, 'utf8'));
+      assert.equal(written.edits[0].target, `props.crates:${counts.crates - 1}`);
+    });
+
+    await check('final edits.json has no temp leftovers and no stray files', async () => {
+      const entries = (await fsp.readdir(sandboxInfo.alphaDir)).sort();
+      assert.deepEqual(entries.filter((entry) => entry.endsWith('.tmp')), [], `unexpected temp files: ${fmt(entries)}`);
+      assert.ok(entries.includes('edits.json'));
+      assert.ok(entries.includes('map.json'));
+      assert.ok(entries.includes('placements.json'));
+    });
+
+    /* --------------------------------------------------------------- */
+    section('[9] configuration');
     /* --------------------------------------------------------------- */
 
     await check('MAP_EDITOR_MAPS_ROOT overrides the default maps root', async () => {

@@ -6,6 +6,11 @@
  * handful of reused desert props for the village set-dressing. Collision is already part
  * of `ctx.data.collisionBoxes` (derived by `formats/v2.js`), so nothing here registers
  * colliders — this pass is purely geometry.
+ *
+ * Map editor v2: `createWorld({ skipBuilders })` lists the units the editor rebuilds one
+ * instance at a time. Island model builders are keyed `island:<meta.id>`; reused desert
+ * props use the shared builder ids (`crate` / `barrel` / `low-wall` / `stall` /
+ * `campfire`). With no option every model builds exactly like before.
  */
 import { ISLAND_MODELS } from '../models/world/island/index.js';
 import { buildWorld as buildCrates } from '../models/world/crate.js';
@@ -16,12 +21,21 @@ import { buildWorld as buildCampfire } from '../models/world/campfire.js';
 
 /** Reused outpost props that read the v1 layout keys the island adapter feeds them. */
 const REUSED_PROPS = [
-  ['crates', buildCrates],
-  ['barrels', buildBarrels],
-  ['lowWalls', buildLowWalls],
-  ['stalls', buildStalls],
-  ['campfire', buildCampfire],
+  ['crates', buildCrates, 'crate'],
+  ['barrels', buildBarrels, 'barrel'],
+  ['lowWalls', buildLowWalls, 'low-wall'],
+  ['stalls', buildStalls, 'stall'],
+  ['campfire', buildCampfire, 'campfire'],
 ];
+
+/**
+ * True when the map editor asked `createWorld({ skipBuilders })` to rebuild this builder
+ * unit itself. Absent / empty option -> false, i.e. the historical build order is intact.
+ */
+function isSkipped(ctx, unit) {
+  const set = ctx?.options?.skipBuilders;
+  return !!set && typeof set.has === 'function' && set.has(unit);
+}
 
 /**
  * Build every static island prop.
@@ -35,17 +49,27 @@ export function buildIslandProps(ctx) {
   for (const entry of ISLAND_MODELS) {
     const builder = entry?.module?.buildWorld;
     if (typeof builder !== 'function') continue;
+    const modelId = entry.module.meta?.id;
+    // Editable island models are addressed as `island:<meta.id>` (see EDITABLE_BUILDERS).
+    if (modelId && isSkipped(ctx, `island:${modelId}`)) continue;
     try {
       builder(ctx);
       models++;
     } catch (error) {
-      console.warn(`[world] island builder failed (${entry.module?.meta?.id ?? 'unknown'}):`, error);
+      console.warn(`[world] island builder failed (${modelId ?? 'unknown'}):`, error);
     }
   }
 
-  for (const [key, builder] of REUSED_PROPS) {
+  for (const [key, builder, unit] of REUSED_PROPS) {
+    if (isSkipped(ctx, unit)) continue;
     const list = key === 'campfire' ? layout.hero?.campfire : layout[key];
-    const hasItems = Array.isArray(list) && list.length > 0;
+    // `campfire` is a singleton object (`layout.hero.campfire`); the other reused props
+    // are placement arrays. v2 map-editor fidelity: the authored island campfire must
+    // actually be built (the editor exposes `hero.campfire` as an editable object and
+    // rebuilds it per instance), so an object counts as one item here.
+    const hasItems = key === 'campfire'
+      ? !!list && typeof list === 'object'
+      : Array.isArray(list) && list.length > 0;
     if (!hasItems) continue;
     try {
       builder(ctx);

@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(SCRIPT_DIR);
 const MAPS_ROOT = join(ROOT, 'src/config/maps');
-const REQUIRED_PARTS = ['terrain', 'environment', 'architecture', 'props', 'dressing', 'spawns', 'placements'];
+const REQUIRED_PARTS = ['terrain', 'environment', 'architecture', 'props', 'dressing', 'spawns', 'placements', 'edits'];
 const KNOWN_SURFACES = new Set(['adobe', 'stone', 'wood', 'metal', 'fabric']);
 
 /** Collision boxes may legitimately poke this far outside `mapBounds` (boundary walls). */

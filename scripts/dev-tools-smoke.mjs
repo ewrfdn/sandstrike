@@ -21,7 +21,12 @@
  *      editor API (into a QA sandbox root — never the real src/config/maps), REVERT
  *      discards unsaved edits, and a reloaded map viewer renders the saved
  *      placements through the runtime placement layer.
- *   5. Screenshots + a machine-readable summary land in shots/.
+ *   5. Map editor v2: the editor also enumerates the map's original models
+ *      (editable registry), selects / moves / rotates / scales / removes /
+ *      duplicates authored objects in memory, SAVE writes the edits.json override
+ *      layer, REVERT restores both overlays, and a fresh editor load recovers the
+ *      authored edits (with the pristine sandbox map data).
+ *   6. Screenshots + a machine-readable summary land in shots/.
  *
  * The script starts its own Vite dev server on 127.0.0.1:5199 unless TOOLS_URL is
  * set (then it reuses that server). Requires local Chrome + playwright-core.
@@ -55,11 +60,13 @@ await mkdir(OUT, { recursive: true });
 // ---------------------------------------------------------------------------
 // Map-editor API sandbox: the editor's SAVE must never touch the real map
 // sources during QA. The spawned Vite server gets MAP_EDITOR_MAPS_ROOT pointed
-// at a scratch copy of the map folders (map.json + placements.json only).
+// at a scratch copy of the map folders (every JSON part, so the v2 edits API can
+// validate targets against original data).
 // ---------------------------------------------------------------------------
 const MAPS_SRC = resolve('src/config/maps');
 const EDITOR_SANDBOX = resolve('.scratch/devtools-qa/maps');
 let editorSandboxReady = false;
+const EDIT_PARTS = ['map.json', 'terrain.json', 'environment.json', 'architecture.json', 'props.json', 'dressing.json', 'spawns.json', 'placements.json', 'edits.json'];
 
 async function prepareEditorSandbox() {
   await rm(EDITOR_SANDBOX, { recursive: true, force: true });
@@ -72,12 +79,16 @@ async function prepareEditorSandbox() {
     if (!existsSync(mapManifest)) continue;
     const destDir = join(EDITOR_SANDBOX, entry.name);
     await mkdir(destDir, { recursive: true });
-    await cp(mapManifest, join(destDir, 'map.json'));
-    const placementsFile = join(srcDir, 'placements.json');
-    const placements = existsSync(placementsFile)
-      ? await readFile(placementsFile, 'utf8')
-      : '{\n  "version": 1,\n  "placements": []\n}\n';
-    await writeFile(join(destDir, 'placements.json'), placements, 'utf8');
+    for (const part of EDIT_PARTS) {
+      const source = join(srcDir, part);
+      if (existsSync(source)) {
+        await cp(source, join(destDir, part));
+      } else if (part === 'placements.json') {
+        await writeFile(join(destDir, part), '{\n  "version": 1,\n  "placements": []\n}\n', 'utf8');
+      } else if (part === 'edits.json') {
+        await writeFile(join(destDir, part), '{\n  "version": 1,\n  "edits": [],\n  "extras": []\n}\n', 'utf8');
+      }
+    }
   }
   editorSandboxReady = true;
 }
@@ -88,6 +99,21 @@ async function readSandboxPlacements(mapId) {
   try {
     const parsed = JSON.parse(await readFile(file, 'utf8'));
     return Array.isArray(parsed.placements) ? parsed.placements : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Read the v2 edits override file the editor SAVE writes (QA assertions). */
+async function readSandboxEdits(mapId) {
+  const file = join(EDITOR_SANDBOX, mapId, 'edits.json');
+  if (!existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'));
+    return {
+      edits: Array.isArray(parsed.edits) ? parsed.edits : [],
+      extras: Array.isArray(parsed.extras) ? parsed.extras : [],
+    };
   } catch (_) {
     return null;
   }
@@ -448,6 +474,34 @@ try {
         out.afterRemove = editor.state().placements.length;
         out.finalPlacements = editor.getPlacements().map((p) => ({ ...p }));
         out.dirtyBeforeSave = editor.state().dirty;
+
+        // ------------------------------------------------------------- v2 authored
+        // Original map objects must be individually editable through edits.json.
+        const authored = editor.getAuthored();
+        out.authoredTotal = authored.length;
+        out.authoredCategories = [...new Set(authored.map((record) => record.categoryId))];
+        const crate = authored.find((record) => record.categoryId === 'props.crates' && record.supports.scale);
+        const tuple = authored.find((record) => record.categoryId === 'props.lampPosts');
+        const hero = authored.find((record) => record.categoryId === 'hero.well');
+        out.authoredPicked = { crate: crate?.id || null, tuple: tuple?.id || null, hero: hero?.id || null };
+        if (crate) {
+          editor.selectAuthored(crate.id);
+          out.selectedAuthored = editor.state().selected;
+          const moved = editor.updateAuthored(crate.id, { x: 4.5, z: 11.25, ry: 0.42, s: 0.9 });
+          out.crateAfter = moved && { x: moved.x, z: moved.z, ry: moved.ry, s: moved.s };
+          const duplicate = editor.duplicateAuthored(crate.id);
+          out.duplicate = duplicate && { id: duplicate.id, extra: duplicate.extra };
+        }
+        if (tuple) {
+          // Tuple categories are move-only: yaw/scale must be ignored, X/Z applied.
+          out.tupleAfterPatch = editor.updateAuthored(tuple.id, { ry: 1.2, x: -6.5 });
+          out.tupleRemoved = editor.removeAuthored(tuple.id);
+        }
+        if (hero) out.heroAfter = editor.updateAuthored(hero.id, { x: 1.5, z: 7.5 });
+        out.authoredState = editor.state().authored;
+        out.authoredGroups = editor.state().authoredGroups;
+        out.editsDirty = editor.state().editsDirty;
+        out.getEdits = editor.getEdits();
       } catch (error) {
         out.errors.push(String((error && error.message) || error));
       }
@@ -458,6 +512,37 @@ try {
     check('editor updates placement properties', !!editChecks.updated && editChecks.updated.x === 2.5 && editChecks.updated.ry === 0.5 && editChecks.updated.s === 1.2, JSON.stringify(editChecks.updated));
     check('editor selects + removes placements', editChecks.selected === 0 && editChecks.afterSecond === editChecks.afterAdd + 1 && editChecks.afterRemove === editChecks.afterAdd, `selected=${editChecks.selected} ${editChecks.afterAdd}/${editChecks.afterSecond}/${editChecks.afterRemove}`);
     check('editor reports no in-memory edit errors', editChecks.errors.length === 0, editChecks.errors.join('; '));
+    // v2: original map objects (authored layer) are editable too.
+    check(
+      'editor enumerates original map objects',
+      Number(editChecks.authoredTotal) > 150
+        && editChecks.authoredCategories?.includes('props.crates')
+        && editChecks.authoredCategories?.includes('props.lampPosts')
+        && editChecks.authoredCategories?.includes('hero.well'),
+      `${editChecks.authoredTotal} records / ${editChecks.authoredCategories?.length} categories`,
+    );
+    check('editor selects an original object', editChecks.selectedAuthored?.kind === 'authored' && editChecks.selectedAuthored?.id === editChecks.authoredPicked?.crate, JSON.stringify(editChecks.selectedAuthored));
+    check(
+      'editor moves/rotates/scales an original object',
+      editChecks.crateAfter?.x === 4.5 && editChecks.crateAfter?.z === 11.25 && editChecks.crateAfter?.ry === 0.42 && editChecks.crateAfter?.s === 0.9,
+      JSON.stringify(editChecks.crateAfter),
+    );
+    check('editor duplicates an original object', editChecks.duplicate?.extra === true && /:x\d+$/.test(editChecks.duplicate?.id || ''), JSON.stringify(editChecks.duplicate));
+    check(
+      'original-object capabilities are enforced (tuple ignores yaw, hero cannot delete)',
+      editChecks.tupleAfterPatch?.ry === 0 && editChecks.tupleAfterPatch?.x === -6.5 && editChecks.tupleRemoved?.removed === true && !!editChecks.heroAfter?.id,
+      JSON.stringify(editChecks.tupleAfterPatch) + JSON.stringify(editChecks.heroAfter),
+    );
+    check(
+      'authored edits counters (edited / removed / extras)',
+      editChecks.authoredState?.edited >= 1 && editChecks.authoredState?.removed >= 1 && editChecks.authoredState?.extras >= 1 && editChecks.editsDirty === true,
+      JSON.stringify(editChecks.authoredState),
+    );
+    check(
+      'authored overlay payload is serialisable',
+      Array.isArray(editChecks.getEdits?.edits) && editChecks.getEdits.edits.length >= 2 && editChecks.getEdits.extras.length >= 1,
+      JSON.stringify({ edits: editChecks.getEdits?.edits?.length, extras: editChecks.getEdits?.extras?.length }),
+    );
 
     const editShot = `${OUT}/devtools-04-editor.png`;
     await editorPage.screenshot({ path: editShot });
@@ -487,6 +572,31 @@ try {
       result.editor.afterSave = { dirty: afterSave.dirty, placements: afterSave.placements.length, lastSave: afterSave.lastSave || null };
       check('editor becomes clean after SAVE', afterSave.dirty === false && afterSave.placements.length === savedPlacements.length, `dirty=${afterSave.dirty}`);
 
+      // v2: SAVE must also persist the authored-object overlay to edits.json.
+      const savedEdits = await readSandboxEdits(EDIT_MAP);
+      result.editor.savedEdits = savedEdits;
+      const crateTarget = editChecks.authoredPicked?.crate;
+      const tupleTarget = editChecks.authoredPicked?.tuple;
+      const heroTarget = editChecks.authoredPicked?.hero;
+      const savedCrate = savedEdits?.edits?.find((entry) => entry.target === crateTarget);
+      const savedTuple = savedEdits?.edits?.find((entry) => entry.target === tupleTarget);
+      const savedHero = savedEdits?.edits?.find((entry) => entry.target === heroTarget);
+      const savedExtra = savedEdits?.extras?.find((entry) => entry.target === 'props.crates');
+      check(
+        'SAVE wrote edits.json to the map folder (move/rotate/scale)',
+        !!savedCrate && savedCrate.x === 4.5 && savedCrate.z === 11.25 && savedCrate.ry === 0.42 && savedCrate.s === 0.9,
+        JSON.stringify(savedCrate),
+      );
+      check('SAVE wrote the removed original object', !!savedTuple && savedTuple.removed === true, JSON.stringify(savedTuple));
+      check(
+        'SAVE wrote the duplicated original object as an extra',
+        !!savedExtra && Number.isInteger(savedExtra.from) && savedExtra.x === 5.3 && savedExtra.z === 11.25,
+        JSON.stringify(savedExtra),
+      );
+      check('SAVE wrote the hero move', !!savedHero && savedHero.x === 1.5 && savedHero.z === 7.5, JSON.stringify(savedHero));
+      const savedCrateTarget = crateTarget;
+      const savedHeroTarget = heroTarget;
+
       // Added-then-reverted edits must return to the saved snapshot.
       const revertCheck = await editorPage.evaluate(async (modelId) => {
         const editor = window.__mapEditor;
@@ -512,16 +622,23 @@ try {
         null,
         { timeout: MAP_TIMEOUT },
       );
-      const persisted = await persistedPage.evaluate(() => {
+      const persisted = await persistedPage.evaluate(({ crateTarget, heroTarget }) => {
         const state = window.__mapEditor?.state?.() || {};
+        const authored = window.__mapEditor?.getAuthored?.() || [];
+        const crate = authored.find((record) => record.id === crateTarget);
+        const hero = authored.find((record) => record.id === heroTarget);
         return {
           mapId: state.mapId,
           dirty: state.dirty,
           placementCount: Array.isArray(state.placements) ? state.placements.length : null,
           placementGroups: state.placementGroups ?? null,
           placements: Array.isArray(state.placements) ? state.placements : null,
+          authored: state.authored || null,
+          authoredGroups: state.authoredGroups ?? null,
+          crate: crate ? { x: crate.x, z: crate.z, ry: crate.ry, s: crate.s, removed: crate.removed } : null,
+          hero: hero ? { x: hero.x, z: hero.z } : null,
         };
-      });
+      }, { crateTarget: savedCrateTarget, heroTarget: savedHeroTarget });
       result.editor.persisted = persisted;
       const expected = savedPlacements ? savedPlacements.length : 0;
       const savedFirstPersisted = persisted.placements && persisted.placements[0];
@@ -537,6 +654,21 @@ try {
           && savedFirstPersisted.x === 2.5
           && savedFirstPersisted.z === 3.5,
         `expected ${expected}, loaded ${persisted.placementCount}, groups ${persisted.placementGroups}`,
+      );
+      result.editor.persistedAuthored = persisted.authored;
+      check(
+        'SAVE round-trips authored edits through edits.json (fresh editor load)',
+        persisted.authored?.edited >= 1
+          && persisted.authored?.removed >= 1
+          && persisted.authored?.extras >= 1
+          && persisted.crate?.x === 4.5
+          && persisted.crate?.z === 11.25
+          && persisted.crate?.ry === 0.42
+          && persisted.crate?.s === 0.9
+          && persisted.hero?.x === 1.5
+          && persisted.hero?.z === 7.5
+          && persisted.authoredGroups > 0,
+        JSON.stringify({ authored: persisted.authored, crate: persisted.crate, hero: persisted.hero, groups: persisted.authoredGroups }),
       );
       const persistedShot = `${OUT}/devtools-05-editor-saved.png`;
       await persistedPage.screenshot({ path: persistedShot });

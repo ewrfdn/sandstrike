@@ -6,6 +6,10 @@
  * and reads its placement from `ctx.data.layout`; the loose lumber/scrap visuals
  * in buildLooseProps are procedural dressing that mirrors fixed map solids, so
  * they stay hard-coded here exactly as before.
+ *
+ * Map editor v2: the editable families honour `ctx.options.skipBuilders` (one instance is
+ * rebuilt by the editor's authored layer); fixed procedural dressing is never skipped.
+ * With no `skipBuilders` option the build order / output is unchanged.
  */
 import { boxBatch, rodBetween } from '../models/core.js';
 import { buildWorld as buildCrateFamily } from '../models/world/crate.js';
@@ -29,16 +33,27 @@ import { buildWorld as buildAPlatform } from '../models/world/a-platform.js';
 import { buildWorld as buildBWreck } from '../models/world/b-wreck.js';
 import { buildWorld as buildPipeline } from '../models/world/pipeline.js';
 
+/**
+ * True when the map editor asked `createWorld({ skipBuilders })` to rebuild this builder
+ * unit itself. Absent / empty option -> false, i.e. the historical build order is intact.
+ */
+function isSkipped(ctx, unit) {
+  const set = ctx?.options?.skipBuilders;
+  return !!set && typeof set.has === 'function' && set.has(unit);
+}
+
 function buildInstancedProps(ctx) {
   // Each clutter family is its own model module; the call order below is part of the
   // visual contract (identical registration order to the original monolithic builder).
-  buildCrateFamily(ctx);    // also publishes ctx.instanced.crates
-  buildBarrelFamily(ctx);
-  buildSandbagFamily(ctx);
-  buildPalmFamily(ctx);
+  // Editable families are skipped when the editor rebuilds them per instance; rubble is
+  // fixed procedural clutter and always builds.
+  if (!isSkipped(ctx, 'crate')) buildCrateFamily(ctx); // also publishes ctx.instanced.crates
+  if (!isSkipped(ctx, 'barrel')) buildBarrelFamily(ctx);
+  if (!isSkipped(ctx, 'sandbag')) buildSandbagFamily(ctx);
+  if (!isSkipped(ctx, 'palm')) buildPalmFamily(ctx);
   buildRubbleFamily(ctx);
-  buildTireFamily(ctx);
-  buildSackFamily(ctx);
+  if (!isSkipped(ctx, 'tires')) buildTireFamily(ctx);
+  if (!isSkipped(ctx, 'sacks')) buildSackFamily(ctx);
 }
 
 /**
@@ -66,20 +81,20 @@ function buildLooseProps(ctx) {
 
 function buildProps(ctx) {
   buildInstancedProps(ctx);
-  buildLampPosts(ctx);
-  buildFlagpoles(ctx);
-  buildALongShade(ctx);
-  buildLooseProps(ctx);
-  buildWell(ctx);
-  buildTruck(ctx);
-  buildStalls(ctx);
-  buildWindmill(ctx);
-  buildRadar(ctx);
-  buildCarts(ctx);
-  buildCampfire(ctx);
-  buildAPlatform(ctx);
-  buildBWreck(ctx);
-  buildPipeline(ctx);
+  if (!isSkipped(ctx, 'lamp-post')) buildLampPosts(ctx);
+  if (!isSkipped(ctx, 'flagpole')) buildFlagpoles(ctx);
+  if (!isSkipped(ctx, 'a-long-shade')) buildALongShade(ctx);
+  buildLooseProps(ctx); // fixed procedural dressing (staging lumber / site scrap)
+  if (!isSkipped(ctx, 'well')) buildWell(ctx);
+  if (!isSkipped(ctx, 'truck')) buildTruck(ctx);
+  if (!isSkipped(ctx, 'stall')) buildStalls(ctx);
+  if (!isSkipped(ctx, 'windmill')) buildWindmill(ctx);
+  if (!isSkipped(ctx, 'radar')) buildRadar(ctx);
+  buildCarts(ctx); // hero.cartPlaza / hero.aLongCart are fixed set dressing, not editable
+  if (!isSkipped(ctx, 'campfire')) buildCampfire(ctx);
+  if (!isSkipped(ctx, 'a-platform')) buildAPlatform(ctx);
+  if (!isSkipped(ctx, 'b-wreck')) buildBWreck(ctx);
+  buildPipeline(ctx); // fixed procedural structure
 }
 
 export { buildInstancedProps, buildLooseProps, buildProps };

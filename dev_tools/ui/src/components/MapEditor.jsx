@@ -1,25 +1,32 @@
 /**
- * SANDSTRIKE // DEV MAP EDITOR — React panel (v1: placement editing).
+ * SANDSTRIKE // DEV MAP EDITOR — React panel (v1 placements + v2 authored objects).
  *
  * Entered from the MAP VIEWER (`MapViewer` EDIT button / `?tab=editor&map=<id>`).
  * Layout:
  *   top toolbar   — back to viewer, map identity, dirty flag, REVERT, SAVE
- *   left sidebar  — placeable-model library + placed-objects list
+ *   left sidebar  — placeable-model library + placed list + ORIGINAL OBJECTS summary
  *   center        — the real 3D world (editor stage) + loading/status overlays
- *   right sidebar — property inspector for the selected placement
+ *   right sidebar — property inspector: placement / authored original object / empty
  *
- * All edits are memory-only until SAVE (PUT through `api/editor-client.js`);
- * REVERT discards local edits by re-reading the server copy. The stage owns all
- * THREE.js state and is framework-free (`stage/map-editor-stage.js`); this file
- * only owns React lifecycle + UI. `automation` renders the bare canvas and the
- * stage publishes `window.__mapEditor` in both modes for probes.
+ * v2 authored objects (spec MAP_EDITOR_V2_SPEC §6.3): the map's own props /
+ * architecture can be selected, moved (X/Z), rotated / scaled when the category
+ * supports it, deleted or duplicated. Those changes live in a new `edits.json`
+ * override layer — the original props/architecture JSON is never rewritten.
+ * The stage (`stage/map-editor-stage.js`) owns all THREE.js state + the edit
+ * overlay; this file only renders the union selection and calls the controller.
+ *
+ * Placement changes are memory-only until SAVE; REVERT discards both overlays by
+ * re-reading the server copy. `automation` renders the bare canvas and the stage
+ * publishes `window.__mapEditor` in both modes for probes.
  *
  * Stable selectors (used by scripts/dev-tools-smoke.mjs):
- *   [data-testid="map-editor"]   root (normal mode)
- *   [data-testid="editor-save"]  SAVE button
- *   [data-testid="editor-revert"] REVERT button
- *   [data-testid="editor-back"]  back-to-viewer button
- *   [data-model="<id>"]          one model-library entry
+ *   [data-testid="map-editor"]          root (normal mode)
+ *   [data-testid="editor-save"]         SAVE button
+ *   [data-testid="editor-revert"]       REVERT button
+ *   [data-testid="editor-back"]         back-to-viewer button
+ *   [data-testid="editor-authored-inspector"]  ORIGINAL inspector (selected original object)
+ *   [data-authored-id="<id>"]           ORIGINAL OBJECTS changed-list row
+ *   [data-model="<id>"]                 one model-library entry
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createMapEditorStage } from '../stage/map-editor-stage.js';
@@ -51,10 +58,75 @@ function yawDegrees(ry) {
 }
 
 /**
+ * Normalise the stage's selection union (spec §6.2):
+ * `{kind:'placement', index}` | `{kind:'authored', id}` | null.
+ * Legacy numeric values are still accepted for safety (pre-v2 stage builds).
+ */
+function normalizeSelection(value) {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? { kind: 'placement', index: value } : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  if (value.kind === 'placement' && Number.isInteger(value.index)) {
+    return { kind: 'placement', index: value.index };
+  }
+  if (value.kind === 'authored' && typeof value.id === 'string' && value.id) {
+    return { kind: 'authored', id: value.id };
+  }
+  return null;
+}
+
+/** Stable key for a selection union (used to skip redundant React updates). */
+function selectionKey(selection) {
+  if (!selection) return 'none';
+  return selection.kind === 'placement' ? `placement:${selection.index}` : `authored:${selection.id}`;
+}
+
+/** Authored record with unsaved overlay changes (moved/rotated/scaled/removed/copy). */
+function isAuthoredChanged(record) {
+  if (!record) return false;
+  return record.edited === true || record.removed === true || record.extra === true;
+}
+
+/** Compact signature of a changed-authored row (avoids 5 Hz React churn). */
+function authoredRecordSignature(record) {
+  if (!record) return '';
+  return [
+    record.id,
+    record.removed ? 'r' : '',
+    record.extra ? 'x' : '',
+    record.edited ? 'e' : '',
+    fmt(record.x, 3),
+    fmt(record.z, 3),
+    fmt(record.ry, 4),
+    fmt(record.s, 3),
+  ].join(':');
+}
+
+/** Short human status label for an authored record row. */
+function authoredStatusLabel(record) {
+  if (record.removed) return 'REMOVED';
+  if (record.extra) return 'EXTRA';
+  return 'EDITED';
+}
+
+/**
  * Numeric input that keeps a local draft while focused (so typing "-", "1."
  * etc. is possible) but follows the stage while not focused (drag updates).
+ * `disabled` is used by the v2 authored inspector for unsupported capabilities.
  */
-function NumericField({ value, min, max, step = 0.01, digits = 2, unit = '', ariaLabel, onCommit }) {
+function NumericField({
+  value,
+  min,
+  max,
+  step = 0.01,
+  digits = 2,
+  unit = '',
+  ariaLabel,
+  onCommit,
+  disabled = false,
+  title = undefined,
+}) {
   const [draft, setDraft] = useState(() => fmt(value, digits));
   const focusedRef = useRef(false);
 
@@ -75,7 +147,7 @@ function NumericField({ value, min, max, step = 0.01, digits = 2, unit = '', ari
   );
 
   return (
-    <label className="mpe-field">
+    <label className={`mpe-field${disabled ? ' is-disabled' : ''}`} title={title}>
       <span className="mpe-field-label">{ariaLabel}</span>
       <span className="mpe-field-input">
         <input
@@ -87,6 +159,8 @@ function NumericField({ value, min, max, step = 0.01, digits = 2, unit = '', ari
           step={step}
           inputMode="decimal"
           aria-label={ariaLabel}
+          disabled={disabled}
+          title={title}
           onFocus={() => {
             focusedRef.current = true;
           }}
@@ -124,7 +198,12 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
 
   const [models, setModels] = useState([]);
   const [placements, setPlacements] = useState([]);
-  const [selectedIndex, setSelectedIndex] = useState(null);
+  /** Stage selection union: `{kind:'placement',index}` | `{kind:'authored',id}` | null. */
+  const [selected, setSelected] = useState(null);
+  // ORIGINAL OBJECTS (v2): the full authored-record list stays in a ref for cheap
+  // lookups; only the changed subset / selected record are mirrored into state.
+  const [changedAuthored, setChangedAuthored] = useState([]);
+  const [selectedAuthored, setSelectedAuthored] = useState(null);
   const [status, setStatus] = useState(null);
   const [progress, setProgress] = useState(null);
   const [bootError, setBootError] = useState(null);
@@ -139,11 +218,82 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const [dropActive, setDropActive] = useState(false);
   const dragModelRef = useRef(null);
   const statusRef = useRef(null);
+  /** Latest selection (readable from stage callbacks without stale closures). */
+  const selectedRef = useRef(null);
+  selectedRef.current = selected;
+  const authoredStoreRef = useRef({ all: [], changedSig: '', selectedSig: '' });
+  /** True once the stage reported a save result for the current save attempt. */
+  const saveNotifiedRef = useRef(false);
 
+  const selectedIndex = selected && selected.kind === 'placement' ? selected.index : null;
+  const selectedAuthoredId = selected && selected.kind === 'authored' ? selected.id : null;
   const selectedPlacement = selectedIndex !== null ? placements[selectedIndex] || null : null;
+  const authoredCounts = (status && status.authored) || {};
   const dirty = Boolean(status && status.dirty) || false;
   const saving = saveBusy || Boolean(status && status.saving);
   const reverting = revertBusy || Boolean(status && status.reverting);
+
+  /**
+   * Refresh the ORIGINAL OBJECTS mirrors from the stage (called from the ~5 Hz
+   * status tick + selection/edit/save handlers). Compact signatures mean the
+   * changed list and the selected record only re-render when they really change
+   * (dragging an authored object updates the stage at pointer rate).
+   */
+  const refreshAuthored = useCallback(() => {
+    const stage = stageRef.current;
+    const store = authoredStoreRef.current;
+    let all = [];
+    if (stage && typeof stage.getAuthored === 'function') {
+      try {
+        all = stage.getAuthored() || [];
+      } catch (error) {
+        all = [];
+      }
+    }
+    store.all = all;
+
+    const changed = all.filter(isAuthoredChanged);
+    const changedSig = changed.map(authoredRecordSignature).join('||');
+    if (changedSig !== store.changedSig) {
+      store.changedSig = changedSig;
+      setChangedAuthored(changed);
+    }
+
+    const current = selectedRef.current;
+    if (current && current.kind === 'authored') {
+      const record = all.find((entry) => entry.id === current.id) || null;
+      const signature = record ? authoredRecordSignature(record) : 'missing';
+      if (signature !== store.selectedSig) {
+        store.selectedSig = signature;
+        setSelectedAuthored(record);
+      }
+    } else if (store.selectedSig !== '') {
+      store.selectedSig = '';
+      setSelectedAuthored(null);
+    }
+  }, []);
+
+  /**
+   * Toast text for a save result. v2: `{edits:<PUT payload|null>, placements:<PUT payload|null>}`;
+   * legacy v1 flat payload (`{relativeFile,count}`) is still accepted.
+   */
+  const buildSaveToast = useCallback((data) => {
+    if (!data || typeof data !== 'object') return 'SAVED — no changes';
+    const parts = [];
+    if (data.edits && typeof data.edits === 'object') {
+      const extras = Number.isFinite(data.edits.extras) && data.edits.extras > 0
+        ? ` (+${fmtInt(data.edits.extras)} extras)`
+        : '';
+      parts.push(`${data.edits.relativeFile || 'edits.json'} · ${fmtInt(data.edits.count)} edits${extras}`);
+    }
+    if (data.placements && typeof data.placements === 'object') {
+      parts.push(`${data.placements.relativeFile || 'placements.json'} · ${fmtInt(data.placements.count)} placements`);
+    }
+    if (!parts.length && typeof data.relativeFile === 'string') {
+      parts.push(`${data.relativeFile} · ${fmtInt(data.count)} placements`);
+    }
+    return parts.length ? `SAVED → ${parts.join('   +   ')}` : 'SAVED — no changes';
+  }, []);
 
   // -------------------------------------------------------------------------
   // Stage lifecycle — one renderer per mounted canvas, recreated on retry.
@@ -170,9 +320,14 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
           setBootError(messageOf(error));
           setProgress(null);
         },
-        onSelectionChange: (index) => {
+        onSelectionChange: (nextSelection) => {
           if (!aliveRef.current) return;
-          setSelectedIndex(index);
+          const normalized = normalizeSelection(nextSelection);
+          if (selectionKey(selectedRef.current) !== selectionKey(normalized)) {
+            selectedRef.current = normalized;
+            setSelected(normalized);
+          }
+          refreshAuthored();
         },
         onPlacementsChange: (nextPlacements) => {
           if (!aliveRef.current) return;
@@ -183,20 +338,28 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
           statusRef.current = snapshot;
           setStatus(snapshot);
           if (snapshot.ready && !snapshot.loading) setProgress(null);
+          // The stage keeps `state().selected` authoritative (keyboard delete /
+          // revert / programmatic selection); mirror it when the callback missed it.
+          if (snapshot.selected !== undefined) {
+            const normalized = normalizeSelection(snapshot.selected);
+            if (selectionKey(selectedRef.current) !== selectionKey(normalized)) {
+              selectedRef.current = normalized;
+              setSelected(normalized);
+            }
+          }
+          refreshAuthored();
         },
         onSaveResult: (result) => {
           if (!aliveRef.current) return;
+          saveNotifiedRef.current = true;
           if (result.ok) {
-            const data = result.data || {};
-            setToast({
-              kind: 'ok',
-              text: `SAVED → ${data.relativeFile || 'placements.json'} · ${fmtInt(data.count)} placements · ${fmtInt(data.bytes)} B`,
-            });
+            setToast({ kind: 'ok', text: buildSaveToast(result.data) });
           } else {
             const error = result.error || {};
             const issues = Array.isArray(error.issues) && error.issues.length ? ` (${error.issues.join('; ')})` : '';
             setToast({ kind: 'err', text: `SAVE FAILED — ${messageOf(error)}${issues}` });
           }
+          refreshAuthored();
         },
       });
     } catch (error) {
@@ -209,6 +372,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
 
     stageRef.current = stage;
     setModels(Array.isArray(stage.models) ? stage.models : []);
+    refreshAuthored();
     stage.setActive(activeRef.current);
 
     return () => {
@@ -362,41 +526,114 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
     }
   }, []);
 
+  // -------------------------------------------------------------------------
+  // v2 authored-object actions (ORIGINAL MAP OBJECTS — edits.json overlay)
+  // -------------------------------------------------------------------------
+  const selectAuthored = useCallback((id) => {
+    const stage = stageRef.current;
+    if (!stage || !id) return;
+    try {
+      if (typeof stage.selectAuthored === 'function') stage.selectAuthored(id);
+    } catch (error) {
+      setToast({ kind: 'err', text: `SELECT FAILED — ${messageOf(error)}` });
+    }
+  }, []);
+
+  const updateAuthored = useCallback((id, patch) => {
+    const stage = stageRef.current;
+    if (!stage || !id) return;
+    try {
+      stage.updateAuthored?.(id, patch);
+    } catch (error) {
+      setToast({ kind: 'err', text: `UPDATE FAILED — ${messageOf(error)}` });
+    }
+    refreshAuthored();
+  }, [refreshAuthored]);
+
+  const removeAuthored = useCallback((id) => {
+    const stage = stageRef.current;
+    if (!stage || !id) return;
+    try {
+      stage.removeAuthored?.(id);
+    } catch (error) {
+      setToast({ kind: 'err', text: `DELETE FAILED — ${messageOf(error)}` });
+    }
+    refreshAuthored();
+  }, [refreshAuthored]);
+
+  const duplicateAuthored = useCallback((id) => {
+    const stage = stageRef.current;
+    if (!stage || !id) return;
+    try {
+      stage.duplicateAuthored?.(id);
+    } catch (error) {
+      setToast({ kind: 'err', text: `DUPLICATE FAILED — ${messageOf(error)}` });
+    }
+    refreshAuthored();
+  }, [refreshAuthored]);
+
+  /** Drop every in-memory edit for one authored target (back to the original JSON). */
+  const resetAuthored = useCallback((id) => {
+    const stage = stageRef.current;
+    if (!stage || !id) return;
+    try {
+      if (typeof stage.resetAuthored === 'function') stage.resetAuthored(id);
+      else if (typeof stage.updateAuthored === 'function') stage.updateAuthored(id, { reset: true });
+      refreshAuthored();
+    } catch (error) {
+      setToast({ kind: 'err', text: `RESET FAILED — ${messageOf(error)}` });
+    }
+  }, [refreshAuthored]);
+
   const handleSave = useCallback(async () => {
     const stage = stageRef.current;
     if (!stage) return;
+    saveNotifiedRef.current = false;
     setSaveBusy(true);
     try {
-      await stage.save();
+      const result = await stage.save();
+      // The stage normally reports through onSaveResult; synthesize the toast when
+      // the controller resolves without that callback (keeps both contracts working).
+      if (!saveNotifiedRef.current && result) {
+        setToast({ kind: 'ok', text: buildSaveToast(result) });
+      }
     } catch (error) {
-      /* reported through onSaveResult (toast) */
+      if (!saveNotifiedRef.current) {
+        setToast({ kind: 'err', text: `SAVE FAILED — ${messageOf(error)}` });
+      }
     } finally {
       setSaveBusy(false);
+      refreshAuthored();
     }
-  }, []);
+  }, [buildSaveToast, refreshAuthored]);
 
   const handleRevert = useCallback(async () => {
     const stage = stageRef.current;
     if (!stage) return;
     if (stage.isDirty()) {
-      const confirmed = window.confirm('丢弃未保存的修改并从服务器重新加载？ / Discard unsaved changes and reload from disk?');
+      const confirmed = window.confirm(
+        '丢弃未保存的修改（放置物 + 原有对象覆盖）并从服务器重新加载？ / Discard unsaved placements AND original-object edits, then reload from disk?'
+      );
       if (!confirmed) return;
     }
     setRevertBusy(true);
     try {
       await stage.revert();
-      setToast({ kind: 'ok', text: 'REVERTED — placements reloaded from server' });
+      setToast({ kind: 'ok', text: 'REVERTED — placements + original-object edits reloaded from server' });
+      refreshAuthored();
     } catch (error) {
       setToast({ kind: 'err', text: `REVERT FAILED — ${messageOf(error)}` });
     } finally {
       setRevertBusy(false);
     }
-  }, []);
+  }, [refreshAuthored]);
 
   const handleExit = useCallback(() => {
     const stage = stageRef.current;
     if (stage && stage.isDirty()) {
-      const confirmed = window.confirm('有未保存的修改，确定离开编辑器？ / Unsaved changes — leave the editor anyway?');
+      const confirmed = window.confirm(
+        '有未保存的修改（放置物 + 原有对象覆盖），确定离开编辑器？ / Unsaved placements and original-object edits — leave the editor anyway?'
+      );
       if (!confirmed) return;
     }
     onExit?.();
@@ -419,8 +656,44 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const yawDeg = selectedPlacement ? yawDegrees(selectedPlacement.ry) : 0;
   const loadPercent = progress ? Math.round(clamp(progress.value, 0, 1) * 100) : 0;
   const bootFailed = Boolean(bootError) && !snapshot.ready;
-  const lastSaveLabel = snapshot.lastSave && snapshot.lastSave.relativeFile ? snapshot.lastSave.relativeFile : null;
   const busy = saving || reverting;
+
+  // v2 authored-object state (state().authored = { total, editable, edited, removed, extras }).
+  const authoredTotal = Number.isFinite(authoredCounts.total) ? authoredCounts.total : 0;
+  const authoredEdited = Number.isFinite(authoredCounts.edited) ? authoredCounts.edited : 0;
+  const authoredRemoved = Number.isFinite(authoredCounts.removed) ? authoredCounts.removed : 0;
+  const authoredExtras = Number.isFinite(authoredCounts.extras) ? authoredCounts.extras : 0;
+  const authoredRecord = selectedAuthored
+    || (selectedAuthoredId ? changedAuthored.find((record) => record.id === selectedAuthoredId) || null : null);
+  const authoredSupports = (authoredRecord && authoredRecord.supports) || {};
+  const authoredIsRemoved = Boolean(authoredRecord && authoredRecord.removed);
+  const authoredCanReset = Boolean(authoredRecord && isAuthoredChanged(authoredRecord));
+
+  // `state().lastSave` is v2 `{edits, placements, savedAt}`; v1 flat payloads are
+  // still rendered so old probes/deep links keep working.
+  const lastSaveLabel = (() => {
+    const last = snapshot.lastSave;
+    if (!last || typeof last !== 'object') return null;
+    if (typeof last.relativeFile === 'string' && last.relativeFile) return last.relativeFile;
+    const files = [];
+    if (last.edits && last.edits.relativeFile) files.push(last.edits.relativeFile);
+    if (last.placements && last.placements.relativeFile) files.push(last.placements.relativeFile);
+    return files.length ? files.join(' + ') : null;
+  })();
+  const lastSaveTitle = (() => {
+    const last = snapshot.lastSave;
+    if (!last || typeof last !== 'object') return '';
+    if (typeof last.file === 'string') return last.file;
+    const files = [];
+    if (last.edits && last.edits.file) files.push(last.edits.file);
+    if (last.placements && last.placements.file) files.push(last.placements.file);
+    return files.join('\n');
+  })();
+  const selectedStatusLabel = selected
+    ? selected.kind === 'placement'
+      ? `PLACEMENT #${selectedIndex + 1}`
+      : 'ORIGINAL'
+    : '—';
 
   return (
     <div className="mpe" data-testid="map-editor">
@@ -433,7 +706,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
         </button>
         <div className="mpe-title">
           <span className="mpe-title-main">MAP EDITOR</span>
-          <span className="mpe-title-sub">编辑布置 · PLACEMENTS</span>
+          <span className="mpe-title-sub">编辑布置 · PLACEMENTS + EDITS</span>
         </div>
         <div className="mpe-identity">
           <div className="mpe-identity-name">{snapshot.mapName || '—'}</div>
@@ -446,7 +719,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
         <div className={`mpe-dirty${dirty ? ' is-dirty' : ''}`} data-testid="editor-dirty">
           <span className="mpe-dirty-dot" aria-hidden="true" />
           <span>{dirty ? 'UNSAVED' : 'SAVED'}</span>
-          {lastSaveLabel && !dirty ? <span className="mpe-dirty-file" title={snapshot.lastSave.file}>{lastSaveLabel}</span> : null}
+          {lastSaveLabel && !dirty ? <span className="mpe-dirty-file" title={lastSaveTitle}>{lastSaveLabel}</span> : null}
         </div>
         <button
           type="button"
@@ -454,7 +727,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
           onClick={handleRevert}
           disabled={!dirty || busy || !snapshot.ready}
           data-testid="editor-revert"
-          title="Discard in-memory edits and reload placements.json from the server"
+          title="Discard in-memory edits and reload placements.json + edits.json from the server"
         >
           REVERT
         </button>
@@ -464,7 +737,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
           onClick={handleSave}
           disabled={!dirty || busy || !snapshot.ready}
           data-testid="editor-save"
-          title="Write placements.json through the local editor API (Ctrl+S)"
+          title="Write placements.json and edits.json through the local editor API (Ctrl+S)"
         >
           {saving ? 'SAVING…' : 'SAVE'}
           <kbd>Ctrl+S</kbd>
@@ -590,6 +863,85 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
             )}
           </section>
 
+          {/* -------------------------------------------------------------- */}
+          {/* ORIGINAL OBJECTS — v2 authored-object override summary          */}
+          {/* -------------------------------------------------------------- */}
+          <section className="mpe-section mpe-section--authored" data-testid="editor-authored-section">
+            <div className="mpe-section-label">
+              ORIGINAL OBJECTS <span>{fmtInt(authoredTotal)}</span>
+            </div>
+            <div className="mpe-authored-summary">
+              <span className="mpe-authored-stat">
+                <b>TOTAL</b>
+                <span>{fmtInt(authoredTotal)}</span>
+              </span>
+              <span className="mpe-authored-stat is-edited">
+                <b>EDITED</b>
+                <span>{fmtInt(authoredEdited)}</span>
+              </span>
+              <span className="mpe-authored-stat is-removed">
+                <b>REMOVED</b>
+                <span>{fmtInt(authoredRemoved)}</span>
+              </span>
+              <span className="mpe-authored-stat is-extra">
+                <b>EXTRAS</b>
+                <span>{fmtInt(authoredExtras)}</span>
+              </span>
+            </div>
+            {changedAuthored.length === 0 ? (
+              <div className="mpe-empty mpe-authored-empty" data-testid="editor-authored-empty">
+                点击地图上的原有模型即可编辑
+                <br />
+                Click an original map model in the scene to edit it.
+              </div>
+            ) : (
+              <ul className="mpe-authored-list" data-testid="editor-authored-list">
+                {changedAuthored.map((record) => {
+                  const active = selected && selected.kind === 'authored' && selected.id === record.id;
+                  return (
+                    <li key={record.id}>
+                      <button
+                        type="button"
+                        className={`mpe-authored-row${active ? ' on' : ''}${record.removed ? ' is-removed' : ''}`}
+                        onClick={() => selectAuthored(record.id)}
+                        title={`${record.label || record.categoryId} · ${record.id}`}
+                        data-authored-id={record.id}
+                        data-authored-status={authoredStatusLabel(record)}
+                      >
+                        <span className="mpe-authored-row-status">{authoredStatusLabel(record)}</span>
+                        <span className="mpe-authored-row-text">
+                          <span className="mpe-authored-row-name">{record.label || record.categoryId}</span>
+                          <span className="mpe-authored-row-cat">{record.categoryId}</span>
+                        </span>
+                        <span className="mpe-authored-row-pos">
+                          {fmt(record.x, 1)} / {fmt(record.z, 1)}
+                        </span>
+                        <span
+                          className="mpe-placed-del"
+                          role="button"
+                          tabIndex={-1}
+                          aria-label={`Reset ${record.id}`}
+                          title="RESET THIS OBJECT — drop the in-memory edit for this original object"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            resetAuthored(record.id);
+                          }}
+                        >
+                          ×
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <div className="mpe-authored-note">
+              原始 JSON 不变 · 覆盖层写入 <b>edits.json</b>
+              <br />
+              <span className="mpe-dim">Original props/architecture JSON stays untouched.</span>
+            </div>
+          </section>
+
           <section className="mpe-section mpe-hints">
             <div className="mpe-section-label">SHORTCUTS</div>
             <ul>
@@ -606,7 +958,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                 <kbd>G</kbd> <span>落地 / GROUND SNAP</span>
               </li>
               <li>
-                <kbd>DEL</kbd> <span>删除 / DELETE</span>
+                <kbd>DEL</kbd> <span>删除 / DELETE（原有对象亦可）</span>
               </li>
               <li>
                 <kbd>ESC</kbd> <span>取消选中 / DESELECT</span>
@@ -618,6 +970,11 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                 <kbd>W A S D</kbd> <span>飞行 / FLY</span>
               </li>
             </ul>
+            <div className="mpe-hints-note">
+              点击地图上的原有模型 = 选中编辑 · YAW/SCALE 视类别支持
+              <br />
+              Click an original map model to edit it (edits.json overlay).
+            </div>
           </section>
         </aside>
 
@@ -697,15 +1054,28 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
             <Stat label="PLACEMENTS" testId="editor-placement-count">
               <span>{placementCount}</span>
             </Stat>
+            <Stat label="ORIGINAL" testId="editor-authored-count">
+              <span>{fmtInt(authoredTotal)}</span>
+            </Stat>
+            <Stat
+              label="EDITED"
+              warn={authoredEdited + authoredRemoved + authoredExtras > 0}
+              testId="editor-edited-count"
+            >
+              <span>{fmtInt(authoredEdited)}</span>
+            </Stat>
+            <Stat label="REMOVED">
+              <span>{fmtInt(authoredRemoved)}</span>
+            </Stat>
             <Stat label="SELECTED">
-              <span>{selectedIndex === null ? '—' : `#${selectedIndex + 1}`}</span>
+              <span>{selectedStatusLabel}</span>
             </Stat>
             <Stat label="SAVE STATE" warn={dirty}>
               <span>{dirty ? 'UNSAVED' : lastSaveLabel ? 'SAVED' : 'CLEAN'}</span>
             </Stat>
             {lastSaveLabel ? (
               <Stat label="LAST SAVE">
-                <span title={snapshot.lastSave.file}>{lastSaveLabel}</span>
+                <span title={lastSaveTitle}>{lastSaveLabel}</span>
               </Stat>
             ) : null}
           </div>
@@ -716,17 +1086,264 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
         {/* ---------------------------------------------------------------- */}
         <aside className="mpe-side mpe-side--right">
           <div className="mpe-section-label">
-            INSPECTOR <span>{selectedPlacement ? `#${selectedIndex + 1}` : 'NONE'}</span>
+            INSPECTOR{' '}
+            <span>{selected ? (selected.kind === 'placement' ? `#${selectedIndex + 1}` : 'ORIGINAL') : 'NONE'}</span>
           </div>
 
-          {!selectedPlacement ? (
+          {selected && selected.kind === 'authored' ? (
+            !authoredRecord ? (
+              <div className="mpe-inspector-empty" data-testid="editor-authored-inspector">
+                <div className="mpe-inspector-empty-title">ORIGINAL OBJECT</div>
+                <p className="mpe-dim">加载原有对象信息… / Loading original-object record…</p>
+              </div>
+            ) : (
+              <div
+                className="mpe-authored-inspector"
+                data-testid="editor-authored-inspector"
+                data-authored-id={authoredRecord.id}
+                data-authored-category={authoredRecord.categoryId}
+                data-authored-supports={[
+                  authoredSupports.yaw ? 'yaw' : '',
+                  authoredSupports.scale ? 'scale' : '',
+                  authoredSupports.remove ? 'remove' : '',
+                  authoredSupports.duplicate ? 'duplicate' : '',
+                ]
+                  .filter(Boolean)
+                  .join(',')}
+              >
+                <div className="mpe-authored-head">
+                  <span className="mpe-authored-badge">ORIGINAL</span>
+                  {authoredRecord.extra ? <span className="mpe-authored-badge is-extra">EXTRA COPY</span> : null}
+                  {authoredIsRemoved ? <span className="mpe-authored-badge is-removed">REMOVED</span> : null}
+                  {authoredRecord.edited && !authoredIsRemoved ? (
+                    <span className="mpe-authored-badge is-edited">EDITED</span>
+                  ) : null}
+                </div>
+
+                <div className="mpe-inspector-model">
+                  <div className="mpe-inspector-label">ORIGINAL MAP OBJECT</div>
+                  <div className="mpe-inspector-model-name">{authoredRecord.label || authoredRecord.categoryId}</div>
+                  <div className="mpe-inspector-model-id">
+                    {authoredRecord.categoryId} · idx {authoredRecord.index}
+                    {authoredRecord.extra
+                      ? ` · extra of #${Number.isFinite(authoredRecord.from) ? authoredRecord.from : authoredRecord.index}`
+                      : ''}
+                  </div>
+                </div>
+
+                {authoredIsRemoved ? (
+                  <div className="mpe-authored-removed-note">
+                    内存中已删除（未保存）· RESET THIS OBJECT 可恢复
+                    <br />
+                    <span className="mpe-dim">Marked REMOVED in the in-memory overlay — RESET restores it.</span>
+                  </div>
+                ) : null}
+
+                <div className="mpe-vector-grid mpe-vector-grid--2">
+                  <NumericField
+                    key={`authored-x-${authoredRecord.id}`}
+                    value={authoredRecord.x}
+                    min={POSITION_MIN}
+                    max={POSITION_MAX}
+                    digits={3}
+                    step={0.1}
+                    unit="m"
+                    ariaLabel="X"
+                    disabled={authoredIsRemoved}
+                    title={authoredIsRemoved ? '已删除的对象不可移动 · removed objects cannot be moved' : '世界坐标 X / world X'}
+                    onCommit={(value) => updateAuthored(authoredRecord.id, { x: value })}
+                  />
+                  <NumericField
+                    key={`authored-z-${authoredRecord.id}`}
+                    value={authoredRecord.z}
+                    min={POSITION_MIN}
+                    max={POSITION_MAX}
+                    digits={3}
+                    step={0.1}
+                    unit="m"
+                    ariaLabel="Z"
+                    disabled={authoredIsRemoved}
+                    title={authoredIsRemoved ? '已删除的对象不可移动 · removed objects cannot be moved' : '世界坐标 Z / world Z'}
+                    onCommit={(value) => updateAuthored(authoredRecord.id, { z: value })}
+                  />
+                </div>
+
+                <div className={`mpe-slider-field${!authoredSupports.yaw ? ' is-unsupported' : ''}`}>
+                  <div className="mpe-slider-head">
+                    <span className="mpe-inspector-label">YAW</span>
+                    <span className="mpe-slider-val">
+                      {authoredSupports.yaw ? `${fmt(yawDegrees(authoredRecord.ry), 1)}°` : 'UNSUPPORTED'}
+                    </span>
+                  </div>
+                  <div className="mpe-slider-row">
+                    <input
+                      type="range"
+                      className="mpe-slider"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={yawDegrees(authoredRecord.ry)}
+                      aria-label="Yaw"
+                      disabled={!authoredSupports.yaw || authoredIsRemoved}
+                      title={
+                        !authoredSupports.yaw
+                          ? '该类别不支持旋转 / YAW is not supported for this category'
+                          : authoredIsRemoved
+                            ? '已删除的对象不可旋转 / removed objects cannot be rotated'
+                            : '绕 Y 轴旋转 / yaw'
+                      }
+                      onChange={(event) =>
+                        updateAuthored(authoredRecord.id, { ry: Number(event.target.value) * DEG_TO_RAD })
+                      }
+                    />
+                    <NumericField
+                      key={`authored-ry-${authoredRecord.id}`}
+                      value={yawDegrees(authoredRecord.ry)}
+                      min={-180}
+                      max={180}
+                      digits={1}
+                      step={1}
+                      unit="°"
+                      ariaLabel="Yaw"
+                      disabled={!authoredSupports.yaw || authoredIsRemoved}
+                      title={
+                        !authoredSupports.yaw
+                          ? '该类别不支持旋转 / YAW is not supported for this category'
+                          : authoredIsRemoved
+                            ? '已删除的对象不可旋转 / removed objects cannot be rotated'
+                            : '绕 Y 轴旋转 / yaw'
+                      }
+                      onCommit={(value) => updateAuthored(authoredRecord.id, { ry: value * DEG_TO_RAD })}
+                    />
+                  </div>
+                  {!authoredSupports.yaw ? (
+                    <div className="mpe-authored-unsupported">
+                      该类别仅支持移动 / move-only category
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className={`mpe-slider-field${!authoredSupports.scale ? ' is-unsupported' : ''}`}>
+                  <div className="mpe-slider-head">
+                    <span className="mpe-inspector-label">SCALE</span>
+                    <span className="mpe-slider-val">
+                      {authoredSupports.scale ? `×${fmt(authoredRecord.s, 2)}` : 'UNSUPPORTED'}
+                    </span>
+                  </div>
+                  <div className="mpe-slider-row">
+                    <input
+                      type="range"
+                      className="mpe-slider"
+                      min={SCALE_MIN}
+                      max={SCALE_MAX}
+                      step={0.05}
+                      value={clamp(authoredRecord.s, SCALE_MIN, SCALE_MAX)}
+                      aria-label="Scale"
+                      disabled={!authoredSupports.scale || authoredIsRemoved}
+                      title={
+                        !authoredSupports.scale
+                          ? '该类别不支持缩放 / SCALE is not supported for this category'
+                          : authoredIsRemoved
+                            ? '已删除的对象不可缩放 / removed objects cannot be scaled'
+                            : '均匀缩放 / uniform scale'
+                      }
+                      onChange={(event) => updateAuthored(authoredRecord.id, { s: Number(event.target.value) })}
+                    />
+                    <NumericField
+                      key={`authored-s-${authoredRecord.id}`}
+                      value={authoredRecord.s}
+                      min={SCALE_MIN}
+                      max={SCALE_MAX}
+                      digits={2}
+                      step={0.05}
+                      ariaLabel="Scale"
+                      disabled={!authoredSupports.scale || authoredIsRemoved}
+                      title={
+                        !authoredSupports.scale
+                          ? '该类别不支持缩放 / SCALE is not supported for this category'
+                          : authoredIsRemoved
+                            ? '已删除的对象不可缩放 / removed objects cannot be scaled'
+                            : '均匀缩放 / uniform scale'
+                      }
+                      onCommit={(value) => updateAuthored(authoredRecord.id, { s: value })}
+                    />
+                  </div>
+                  {!authoredSupports.scale ? (
+                    <div className="mpe-authored-unsupported">
+                      该类别不支持缩放 / scale unsupported for {authoredRecord.categoryId}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="mpe-actions mpe-authored-actions">
+                  <button
+                    type="button"
+                    className="mpe-btn mpe-btn--reset"
+                    onClick={() => resetAuthored(authoredRecord.id)}
+                    disabled={!authoredCanReset}
+                    data-testid="editor-authored-reset"
+                    title={
+                      authoredCanReset
+                        ? '清除该对象的覆盖修改，恢复原始 JSON 数据 / Drop this object’s in-memory override'
+                        : '该对象没有可重置的修改 / No overlay edit to reset'
+                    }
+                  >
+                    RESET THIS OBJECT
+                  </button>
+                  <button
+                    type="button"
+                    className="mpe-btn"
+                    onClick={() => duplicateAuthored(authoredRecord.id)}
+                    disabled={!authoredSupports.duplicate || authoredIsRemoved}
+                    data-testid="editor-authored-duplicate"
+                    title={
+                      !authoredSupports.duplicate
+                        ? '该类别不支持复制 / duplicate unsupported'
+                        : authoredIsRemoved
+                          ? '先重置删除再复制 / reset the removal first'
+                          : '复制这个原有对象 / duplicate this original object'
+                    }
+                  >
+                    DUPLICATE
+                  </button>
+                  <button
+                    type="button"
+                    className="mpe-btn mpe-btn--danger"
+                    onClick={() => removeAuthored(authoredRecord.id)}
+                    disabled={!authoredSupports.remove || authoredIsRemoved}
+                    data-testid="editor-authored-delete"
+                    title={
+                      !authoredSupports.remove
+                        ? '该类别不可删除（hero 对象） / remove unsupported'
+                        : authoredIsRemoved
+                          ? '已经标记删除 / already removed'
+                          : '删除这个原有对象（覆盖层，原 JSON 不变）/ remove this original object'
+                    }
+                  >
+                    DELETE <kbd>DEL</kbd>
+                  </button>
+                </div>
+
+                <div className="mpe-authored-note mpe-authored-foot">
+                  修改保存到 <b>edits.json</b> 覆盖层 · 原始 props/architecture JSON 不改
+                  <br />
+                  <span className="mpe-dim">
+                    Changes save to edits.json — the original map JSON is never rewritten. Collision boxes follow at
+                    runtime.
+                  </span>
+                </div>
+              </div>
+            )
+          ) : !selectedPlacement ? (
             <div className="mpe-inspector-empty">
               <div className="mpe-inspector-empty-title">未选中物体</div>
-              <p>点击场景中的物体或左栏 PLACED 列表来选中。</p>
-              <p className="mpe-dim">Click a placement in the scene (or the placed list) to edit its transform.</p>
+              <p>点击场景中的放置物或原有地图模型，或左栏列表来选中。</p>
+              <p className="mpe-dim">
+                Click a placement OR an original map model in the scene (or the lists on the left) to edit it.
+              </p>
               <ul className="mpe-inspector-tips">
                 <li>点击模型库 → 在相机注视点放置</li>
-                <li>拖拽物体 → 水平移动</li>
+                <li>点击/拖拽原有模型 → 编辑原地图对象（edits.json 覆盖层）</li>
                 <li>空白处拖拽 → 环视相机</li>
               </ul>
             </div>

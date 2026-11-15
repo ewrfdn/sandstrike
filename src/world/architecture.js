@@ -6,6 +6,10 @@
  * read their layout from `ctx.data.layout`; only the B-tunnel dressing below
  * (roof panels, timber posts, parapet, signs, hanging cloth, stencils) stays
  * hard-coded here because it is procedural building code, not map data.
+ *
+ * Map editor v2: the editable architecture builders honour `ctx.options.skipBuilders`
+ * (the editor rebuilds those instances itself); the fixed procedural structures
+ * (`buildBoundary` / `buildMidWall` / `buildColonnade` / `buildTunnel`) always build.
  */
 import { addArchMesh, makeSign, boxBatch, baseBox } from '../models/core.js';
 import { buildBoundary } from '../models/world/boundary.js';
@@ -123,16 +127,25 @@ function buildTunnel(ctx) {
   }
 }
 
+/**
+ * True when the map editor asked `createWorld({ skipBuilders })` to rebuild this builder
+ * unit itself. Absent / empty option -> false, i.e. the historical build order is intact.
+ */
+function isSkipped(ctx, unit) {
+  const set = ctx?.options?.skipBuilders;
+  return !!set && typeof set.has === 'function' && set.has(unit);
+}
+
 function buildArchitecture(ctx) {
   ensureBatches(ctx);
   buildBoundary(ctx);
   buildMidWall(ctx);
-  buildBazaarRows(ctx);
-  buildWarehouseBlocks(ctx);
-  buildLowWalls(ctx);
+  if (!isSkipped(ctx, 'bazaar-shop')) buildBazaarRows(ctx);
+  if (!isSkipped(ctx, 'warehouse')) buildWarehouseBlocks(ctx);
+  if (!isSkipped(ctx, 'low-wall')) buildLowWalls(ctx);
   buildColonnade(ctx);
   buildTunnel(ctx);
-  buildSiteArches(ctx);
+  if (!isSkipped(ctx, 'site-arch')) buildSiteArches(ctx);
 }
 
 export { ensureBatches, buildTunnel, buildArchitecture };

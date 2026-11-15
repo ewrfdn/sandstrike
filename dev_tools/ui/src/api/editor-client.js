@@ -9,6 +9,8 @@
  *   GET  /api/editor/maps                       -> { maps: [{ id, name, subtitle, format }] }
  *   GET  /api/editor/maps/:id/placements        -> { ok, mapId, file, relativeFile, version, placements }
  *   PUT  /api/editor/maps/:id/placements        -> { ok, mapId, file, relativeFile, count, bytes }
+ *   GET  /api/editor/maps/:id/edits             -> { ok, mapId, file, relativeFile, version, edits, extras }
+ *   PUT  /api/editor/maps/:id/edits             -> { ok, mapId, file, relativeFile, count, extras, bytes }
  *
  * Everything is same-origin (no CORS, no host/port configuration in the UI).
  * Failures reject with `Error` whose `message` is the server's message and whose
@@ -16,12 +18,19 @@
  *
  * Placement payload shape (shared with src/world/placements.js and the spec §2):
  *   { model: string, x: number, y: number, z: number, ry: number, s: number }
+ *
+ * v2 edits payload (spec MAP_EDITOR_V2_SPEC §2):
+ *   edits:  [{ target: '<categoryId>:<index>', x, z, ry, s, removed }]
+ *   extras: [{ target: '<categoryId>', from: <index>, x, z, ry, s }]
  */
 
 const API_BASE = '/api/editor';
 
 /** Field order the server writes/serialises; also the only accepted keys. */
 export const PLACEMENT_FIELDS = Object.freeze(['model', 'x', 'y', 'z', 'ry', 's']);
+
+/** Numeric transform keys a v2 edit/extras entry may carry. */
+export const EDIT_TRANSFORM_FIELDS = Object.freeze(['x', 'z', 'ry', 's']);
 
 /** Read a JSON body defensively (a crashed server may answer HTML). */
 async function readPayload(response) {
@@ -151,4 +160,82 @@ export async function savePlacements(mapId, placements) {
     placements: (Array.isArray(placements) ? placements : []).map(roundPlacement),
   };
   return requestEditorApi(`/maps/${encodeURIComponent(mapId)}/placements`, { method: 'PUT', body });
+}
+
+// ---------------------------------------------------------------------------
+// v2: authored-object edits (edits.json override layer)
+// ---------------------------------------------------------------------------
+
+const roundNumber = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits;
+
+/**
+ * Normalise one `{target, x?, z?, ry?, s?, removed?}` edit for the strict server
+ * schema: only transform fields that were actually provided are sent (hero /
+ * tuple categories deliberately reject unsupported fields).
+ * @param {{target:string, x?:number, z?:number, ry?:number, s?:number, removed?:boolean}} edit
+ * @returns {object}
+ */
+export function normalizeEdit(edit) {
+  const source = edit || {};
+  const out = { target: typeof source.target === 'string' ? source.target : '' };
+  for (const field of EDIT_TRANSFORM_FIELDS) {
+    const value = source[field];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      out[field] = field === 'ry' ? roundNumber(value, 4) : roundNumber(value, 3);
+    }
+  }
+  if (source.removed === true) out.removed = true;
+  return out;
+}
+
+/**
+ * Normalise one duplicate (`extra`) for the strict server schema.
+ * @param {{target:string, from:number, x?:number, z?:number, ry?:number, s?:number}} extra
+ */
+export function normalizeExtra(extra) {
+  const source = extra || {};
+  const out = {
+    target: typeof source.target === 'string' ? source.target : '',
+    from: Number.isInteger(source.from) ? source.from : 0,
+  };
+  for (const field of EDIT_TRANSFORM_FIELDS) {
+    const value = source[field];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      out[field] = field === 'ry' ? roundNumber(value, 4) : roundNumber(value, 3);
+    }
+  }
+  return out;
+}
+
+/**
+ * Load a map's edits.json override layer.
+ * @param {string} mapId
+ * @returns {Promise<{mapId:string, file:string, relativeFile:string, version:number, edits:Array<object>, extras:Array<object>}>}
+ */
+export async function fetchEdits(mapId) {
+  if (!mapId) throw new Error('fetchEdits(mapId): mapId is required');
+  const payload = await requestEditorApi(`/maps/${encodeURIComponent(mapId)}/edits`);
+  return {
+    mapId: payload.mapId || mapId,
+    file: payload.file || '',
+    relativeFile: payload.relativeFile || '',
+    version: Number.isFinite(payload.version) ? payload.version : 1,
+    edits: Array.isArray(payload.edits) ? payload.edits : [],
+    extras: Array.isArray(payload.extras) ? payload.extras : [],
+  };
+}
+
+/**
+ * Save the map's edits.json override layer (v2 authored-object changes).
+ * @param {string} mapId
+ * @param {{edits?:Array<object>, extras?:Array<object>}} payload
+ */
+export async function saveEdits(mapId, payload) {
+  if (!mapId) throw new Error('saveEdits(mapId, payload): mapId is required');
+  const body = {
+    version: 1,
+    edits: (Array.isArray(payload?.edits) ? payload.edits : []).map(normalizeEdit),
+    extras: (Array.isArray(payload?.extras) ? payload.extras : []).map(normalizeExtra),
+  };
+  return requestEditorApi(`/maps/${encodeURIComponent(mapId)}/edits`, { method: 'PUT', body });
 }

@@ -23,18 +23,36 @@ import { createFlag } from '../models/world/flag.js';
 import { createAwning } from '../models/world/awning.js';
 import { QUALITY_SETTINGS } from './quality.js';
 
+/**
+ * True when the map editor asked `createWorld({ skipBuilders })` to rebuild this builder
+ * unit itself. Absent / empty option -> false, i.e. the historical build order is intact
+ * (used by the per-model builders, but some site dressing is derived from editable layout
+ * data, e.g. the flag cloth below).
+ */
+function isSkipped(ctx, unit) {
+  const set = ctx?.options?.skipBuilders;
+  return !!set && typeof set.has === 'function' && set.has(unit);
+}
+
 function buildCloths(ctx) {
   const rng = makeRNG(1717);
   // banners & flags have been requested by the architecture pass
   const siteBanners = ctx.stage ? [] : (ctx.data?.dressing?.banners ?? []);
   for (const b of siteBanners) ctx.req.banners.push({ ...b, sway: 0.05, anchor: 'top' });
   // staging flag poles (the pole meshes are part of the boundary pass; the stage
-  // preview supplies its own pole proxy and requests the cloth explicitly)
+  // preview supplies its own pole proxy and requests the cloth explicitly).
+  // Map editor v2: when the editor rebuilds the flagpoles per instance, the world build
+  // must not queue their cloth either (the authored single-instance build has no
+  // `ctx.options`, so its own flag cloth is still produced there). The `rng()` draw is
+  // still consumed so the following banner / awning variation stays identical.
   if (!ctx.stage) {
+    const skipFlagCloth = isSkipped(ctx, 'flagpole');
     for (const f of ctx.data.layout.hero.flagpoles) {
+      const phase = rng() * 6;
+      if (skipFlagCloth) continue;
       // cloth hangs from just under the pole top and its readable face is turned to
       // the staging area (-Z) instead of the south wall (text used to read mirrored)
-      ctx.req.flags.push({ x: f.x, y: f.h - 0.05, z: f.z, w: 2.3, h: 1.5, ry: Math.PI - 0.35, key: f.x > 0 ? 'warn' : 'title', phase: rng() * 6 });
+      ctx.req.flags.push({ x: f.x, y: f.h - 0.05, z: f.z, w: 2.3, h: 1.5, ry: Math.PI - 0.35, key: f.x > 0 ? 'warn' : 'title', phase });
     }
   }
 
