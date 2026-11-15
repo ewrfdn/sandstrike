@@ -244,7 +244,7 @@ export function sampleBranchAt(branch, d, out) {
  * cards, the limb that holds them all is thick. `rBase` is the wanted trunk radius just
  * above the ground, which fixes the global constant.
  *
- * Also enforces the GT rule that a child leaves its parent at 0.92 x the parent radius.
+ * Also enforces the GT rule that a child is at most 0.92 x the parent radius.
  *
  * @param {object} root trunk branch
  * @param {{rBase?: number, rMin?: number, rMax?: number}} [opts]
@@ -272,7 +272,7 @@ export function pipeRadii(root, { rBase = 0.3, rMin = 0.007, rMax = 0.62 } = {})
       b.rads[i] = Math.max(rMin, Math.min(rMax, k * Math.sqrt(Math.max(1e-4, down))));
     }
     if (attachR > 0) {
-      const ratio = attachR / Math.max(1e-4, b.rads[0]);
+      const ratio = Math.min(1, attachR / Math.max(1e-4, b.rads[0]));
       for (let i = 0; i < n; i++) b.rads[i] = Math.min(rMax, b.rads[i] * ratio);
     }
     // keep a believable taper even on child branches with no pads of their own
@@ -313,7 +313,7 @@ export function trunkDisp(theta, t, P = {}) {
   const rootBand = Math.exp(-t / flareH);
   const lobeBand = Math.exp(-t / (flareH * 0.62));
   // buttress lobes: spend most of the flare on `roots` azimuths only
-  const lobe = Math.max(0, Math.cos(theta * roots + seed * 2.13)) ** 1.7;
+  const lobe = Math.max(0, Math.cos(theta * Math.round(roots) + seed * 2.13)) ** 1.7;
   let m = 1 + flare * rootBand * (0.34 + 0.66 * lobe) + 0.28 * flare * lobeBand * lobe;
   // vertical flutes + slow girth ripple
   m += flute * Math.sin(theta * fluteN + t * 3.1 + seed * 1.7);

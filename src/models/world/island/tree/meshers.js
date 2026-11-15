@@ -4,8 +4,8 @@
  * Two accumulators, exactly two material buckets per tree (wood + leaves):
  *
  *  - {@link BarkAccum}: tree bark as swept ring meshes around every skeleton branch
- *    (parallel-transported frames, GT `BarkAccum.addBranch:130-220`), plus buttress
- *    plates, root paws and liana tubes. Vertex colour carries baked AO / moss tint and
+ *    (parallel-transported frames, GT `BarkAccum.addBranch:130-220`), with a continuous
+ *    root flare, branching surface roots and liana tubes. Vertex colour carries baked AO / moss tint and
  *    is consumed by `M.barkTrop` (`vertexColors:true`).
  *
  *  - {@link LeafAccum}: alpha cards, **two triangles each** (GT `leafCardGeo`-style flat
@@ -17,6 +17,7 @@
  * survive `makeInstanced` and the foliage customDepthMaterial unchanged.
  */
 import * as THREE from 'three';
+import { sampleBranchAt, trunkDisp } from './skeleton.js';
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -136,9 +137,6 @@ export class BarkAccum {
    *   - `radial` ring segments (default: auto from radius, GT `clamp(4+48r,3,16)`)
    *   - `tile` bark texture tile in metres (default 1.35)
    *   - `stride` take every Nth skeleton point (map LOD)
-   *   - `disp` trunk displacement params (only for the trunk)
-   *   - `dispLen` trunk length for normalising `disp` height
-   *   - `tipR` clamp the final radius (twigs can end in a point)
    */
   addBranch(branch, opts = {}) {
     const pts = branch.pts;
@@ -153,42 +151,29 @@ export class BarkAccum {
     const { T, N, B } = framesOf(sub);
     const radial = opts.radial || Math.max(3, Math.min(16, Math.round(4 + branch.rads[0] * 48)));
     const tile = opts.tile ?? 1.35;
-    const disp = opts.disp || null;
-    const dispLen = Math.max(0.001, opts.dispLen || 1);
-    const tipR = opts.tipR ?? 0;
-    const rMean = Math.max(0.01, branch.rads[0] * 0.7);
-    const uSpan = (TAU * rMean) / tile;
+    const uSpan = TAU * Math.max(0.01, branch.rads[0] * 0.7) / tile;
     const base = this.acc.vertexCount;
-    const ringRadii = [];
+    const ringRadii = rings.map(i => Math.max(opts.minR ?? 0.004, branch.rads[i]));
 
     for (let k = 0; k < rings.length; k++) {
       const i = rings[k];
       const p = pts[i];
-      const t01 = Math.max(0, Math.min(1, branch.pd[i] / dispLen));
-      const rad = Math.max(opts.minR ?? 0.004, (branch.rads[i] || tipR) * (disp ? 1 : 1));
-      ringRadii.push(rad);
-    }
-
-    for (let k = 0; k < rings.length; k++) {
-      const i = rings[k];
-      const p = pts[i];
-      const t01 = Math.max(0, Math.min(1, branch.pd[i] / dispLen));
       const rBase = ringRadii[k];
       // radius slope for the normal (cylinder-ish around the tangent)
       const rPrev = k > 0 ? ringRadii[k - 1] : rBase;
       const rNext = k < rings.length - 1 ? ringRadii[k + 1] : rBase;
-      const ds = Math.max(0.02, (k > 0 ? p.distanceTo(pts[rings[k - 1]]) : p.distanceTo(pts[rings[1]])));
-      const slope = (rNext - rPrev) / (2 * ds);
+      const prevIndex = rings[Math.max(0, k - 1)];
+      const nextIndex = rings[Math.min(k + 1, rings.length - 1)];
+      const slope = (rNext - rPrev) / Math.max(0.001, branch.pd[nextIndex] - branch.pd[prevIndex]);
       const vAcc = branch.pd[i] / tile;
       for (let j = 0; j <= radial; j++) {
         const a = (j / radial) * TAU;
         const ca = Math.cos(a);
         const sa = Math.sin(a);
         _dir.copy(N[k]).multiplyScalar(ca).addScaledVector(B[k], sa);
-        const rr = disp ? rBase * trunkMul(disp, dispLen, branch.pd[i], a) : rBase;
-        const x = p.x + _dir.x * rr;
-        const y = p.y + _dir.y * rr;
-        const z = p.z + _dir.z * rr;
+        const x = p.x + _dir.x * rBase;
+        const y = p.y + _dir.y * rBase;
+        const z = p.z + _dir.z * rBase;
         _n.copy(_dir).addScaledVector(T[k], -slope).normalize();
         const c = this._paint(p, branch.pd[i], _n.x, _n.y, _n.z);
         this.acc.vertex(x, y, z, _n.x, _n.y, _n.z, (j / radial) * uSpan, vAcc, c[0], c[1], c[2]);
@@ -201,8 +186,8 @@ export class BarkAccum {
         const a1 = a0 + 1;
         const b0 = a0 + stride1;
         const b1 = b0 + 1;
-        this.acc.tri(a0, b0, a1);
-        this.acc.tri(a1, b0, b1);
+        this.acc.tri(a0, a1, b0);
+        this.acc.tri(a1, b1, b0);
       }
     }
   }
@@ -230,86 +215,76 @@ export class BarkAccum {
     this.addBranch({ pts: points, rads, pd }, opts);
   }
 
-  /**
-   * One buttress plate: a blade from the trunk to the litter, thick at the bole and
-   * narrowing to a rounded ridge (same silhouette as the shipped jungle-tree).
-   *
-   * @param {{az:number,out:number,h:number,thick:number,curve:number,seed?:number}} spec
-   */
-  addButtress(spec, { sections = 12, tile = 1.2, wobble = 0.1 } = {}) {
-    const S = Math.max(4, sections);
-    const rows = [];
-    let acc = 0;
-    let prev = null;
-    const seed = spec.seed ?? 1;
-    for (let s = 0; s <= S; s++) {
-      const t = s / S;
-      const ang = spec.az + spec.curve * t * t + Math.sin(t * 4.1 + seed) * 0.05 * t;
-      const dist = 0.24 + (spec.out - 0.24) * Math.pow(t, 1.08);
-      // the plate hugs the bole then dives into the litter: top edge never > ~1.2 m
-      const top = spec.h * (1 - Math.pow(t, 1.6)) + 0.03;
-      const half = (spec.thick * (1 - Math.pow(t, 1.55)) + 0.03) * 0.5;
-      if (prev) acc += Math.hypot(dist - prev.dist, top - prev.top);
-      rows.push({
-        cx: Math.cos(ang) * dist,
-        cz: Math.sin(ang) * dist,
-        tx: -Math.sin(ang),
-        tz: Math.cos(ang),
-        top,
-        half,
-        dist,
-        acc,
-        ang,
-      });
-      prev = rows[s];
+  /** Grow the buttresses out of the same rings as the bole; y=0 is the soil line. */
+  addTrunk(trunk, roots, spec, stride) {
+    // Sample the steep profile near the soil independently of the skeleton LOD.
+    const stations = [];
+    for (const y of [-0.035, 0.02, 0.10, 0.24, 0.48, 0.8, 1.2]) {
+      const i = trunk.pts.findIndex(p => p.y >= y);
+      const a = trunk.pts[i - 1], b = trunk.pts[i];
+      const t = (y - a.y) / (b.y - a.y);
+      stations.push(sampleBranchAt(trunk, THREE.MathUtils.lerp(trunk.arc[i - 1], trunk.arc[i], t)));
     }
-    const base = this.acc.vertexCount;
-    for (const s of rows) {
-      const yb = -0.05;
-      const halfBase = s.half * 1.6;
-      const halfTop = s.half * 0.5;
-      const jab = 1 + Math.sin(s.acc * 7.3 + seed) * wobble;
-      const pts = [
-        [s.cx - s.tx * halfBase, yb, s.cz - s.tz * halfBase],
-        [s.cx - s.tx * halfTop, s.top, s.cz - s.tz * halfTop],
-        [s.cx + s.tx * halfTop, s.top, s.cz + s.tz * halfTop],
-        [s.cx + s.tx * halfBase, yb, s.cz + s.tz * halfBase],
-      ];
-      const faces = [
-        [-s.tx, 0.08, -s.tz],
-        [-s.tx * 0.5, 1, -s.tz * 0.5],
-        [s.tx * 0.5, 1, s.tz * 0.5],
-        [s.tx, 0.08, s.tz],
-      ];
-      for (let k = 0; k < 4; k++) {
-        const nx = faces[k][0];
-        const ny = faces[k][1];
-        const nz = faces[k][2];
-        const len = Math.hypot(nx, ny, nz) || 1;
-        const u = (s.acc / tile) * jab;
-        const p = new THREE.Vector3(pts[k][0], pts[k][1], pts[k][2]);
-        const c = this._paint(p, p.y, nx / len, ny / len, nz / len);
-        this.acc.vertex(p.x, p.y, p.z, nx / len, ny / len, nz / len, u, p.y / tile, c[0], c[1], c[2]);
+    for (let i = 1; i < trunk.pts.length; i++) {
+      if (trunk.pts[i].y > 1.2 && (i % stride === 0 || i === trunk.pts.length - 1)) {
+        stations.push({ p: trunk.pts[i], r: trunk.rads[i], pd: trunk.pd[i] });
       }
     }
-    for (let s = 0; s < S; s++) {
-      const b = base + s * 4;
-      const n = b + 4;
-      this.acc.tri(b, b + 1, n + 1);
-      this.acc.tri(b, n + 1, n);
-      this.acc.tri(b + 1, b + 2, n + 2);
-      this.acc.tri(b + 1, n + 2, n + 1);
-      this.acc.tri(b + 2, b + 3, n + 3);
-      this.acc.tri(b + 2, n + 3, n + 2);
+
+    // Follow each ridge as it bends outwards. Sample its shoulders closely enough
+    // to keep a rounded edge even when viewed along the root at ground level.
+    const lanes = [0, 0.09, 0.28, 0.5, 0.72, 0.91];
+    const rows = stations.map(({ p, r, pd }) => {
+      const ring = [];
+      for (let i = 0; i < roots.length; i++) {
+        const root = roots[i], next = roots[(i + 1) % roots.length];
+        const height = Math.max(0, p.y + 0.035);
+        const reach = Math.max(0, 1 - Math.sqrt(height / (root.h * 1.5))) ** 2;
+        const nextReach = Math.max(0, 1 - Math.sqrt(height / (next.h * 1.5))) ** 2;
+        const start = root.az + root.curve * reach;
+        const gap = THREE.MathUtils.euclideanModulo(next.az + next.curve * nextReach - start, TAU);
+        for (const t of lanes) {
+          const angle = start + gap * t;
+          const near = t <= 0.5 ? root : next;
+          const spread = near.thick * 1.6;
+          const offset = gap * Math.min(t, 1 - t) / spread;
+          const ridge = Math.exp(-offset * offset) * near.out * (t <= 0.5 ? reach : nextReach);
+          const radius = r * trunkDisp(angle, pd / spec.trunkH, spec.trunk) + ridge;
+          ring.push(new THREE.Vector3(p.x + Math.cos(angle) * radius, p.y, p.z + Math.sin(angle) * radius));
+        }
+      }
+      return ring;
+    });
+
+    const base = this.acc.vertexCount;
+    const count = rows[0].length;
+    const barkV = new Array(count).fill(trunk.len / 1.3);
+    // Measure V down each ridge so the bark grain follows the root into the soil.
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      const above = rows[Math.min(rows.length - 1, i + 1)];
+      const below = rows[Math.max(0, i - 1)];
+      for (let j = 0; j <= count; j++) {
+        const k = j % count;
+        const p = row[k];
+        if (j < count) barkV[k] -= p.distanceTo(above[k]) / 1.3;
+        _t.subVectors(above[k], below[k]);
+        _b.subVectors(row[(k + 1) % count], row[(k + count - 1) % count]);
+        _n.crossVectors(_t, _b).normalize();
+        const c = this._paint(p, stations[i].pd, _n.x, _n.y, _n.z);
+        this.acc.vertex(p.x, p.y, p.z, _n.x, _n.y, _n.z, 2 * j / count, barkV[k], ...c);
+      }
+      if (i === rows.length - 1) continue;
+      const lower = base + (rows.length - 1 - i) * (count + 1);
+      for (let j = 0; j < count; j++) {
+        const lo = lower + j, hi = lo - count - 1;
+        this.acc.tri(lo, hi, lo + 1);
+        this.acc.tri(lo + 1, hi, hi + 1);
+      }
     }
-    // outer end cap so the plate reads as a cut blade, not a paper edge
-    const e = base + S * 4;
-    this.acc.tri(e, e + 2, e + 1);
-    this.acc.tri(e, e + 3, e + 2);
-    return rows[rows.length - 1];
   }
 
-  /** Mossy root paw / boulder: jittered icosahedron, flat shaded. */
+  /** Moss cushion: jittered icosahedron, flat shaded. */
   addRock(center, radius, { seed = 1, flatten = 0.62, tile = 1.5, detail = 0 } = {}) {
     const geo = new THREE.IcosahedronGeometry(radius, detail);
     const pos = geo.attributes.position;
@@ -347,19 +322,6 @@ export class BarkAccum {
   build(name = 'tree-wood') {
     return this.acc.build(name);
   }
-}
-
-/** Height normalised trunk displacement (kept out of skeleton.js' public API). */
-function trunkMul(disp, dispLen, pd, theta) {
-  const t = Math.max(0, Math.min(1, pd / dispLen));
-  const { bump = 0.05, flare = 0.95, roots = 4.5, flareH = 0.14, flute = 0.038, fluteN = 7, seed = 1 } = disp;
-  const rootBand = Math.exp(-t / flareH);
-  const lobeBand = Math.exp(-t / (flareH * 0.62));
-  const lobe = Math.max(0, Math.cos(theta * roots + seed * 2.13)) ** 1.7;
-  let m = 1 + flare * rootBand * (0.34 + 0.66 * lobe) + 0.28 * flare * lobeBand * lobe;
-  m += flute * Math.sin(theta * fluteN + t * 3.1 + seed * 1.7);
-  m += bump * Math.sin(theta * 2.0 - t * 4.3 + seed * 0.9) * (1 - t * 0.6);
-  return m;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,391 @@
 {
   "version": 1,
-  "edits": [],
+  "edits": [
+    {
+      "target": "island.flora.jungleTrees:0",
+      "x": 500,
+      "z": 500,
+      "ry": 3.48,
+      "s": 1.07
+    },
+    {
+      "target": "island.flora.jungleTrees:4",
+      "x": -37.963,
+      "z": 14.824,
+      "ry": 4.35,
+      "s": 1.11
+    },
+    {
+      "target": "island.flora.jungleTrees:5",
+      "x": -36.747,
+      "z": 10.369,
+      "ry": 3.15,
+      "s": 1.11
+    },
+    {
+      "target": "island.flora.jungleTrees:57",
+      "x": -0.662,
+      "z": -0.636,
+      "ry": 5.36,
+      "s": 1.13
+    },
+    {
+      "target": "island.flora.jungleTrees:58",
+      "x": 0.729,
+      "z": -3.053,
+      "ry": 3.77,
+      "s": 1.03
+    },
+    {
+      "target": "island.flora.jungleTrees:59",
+      "x": 5.032,
+      "z": -4.51,
+      "ry": 2.07,
+      "s": 0.95
+    },
+    {
+      "target": "island.flora.coconutPalms:1",
+      "x": -5.923,
+      "z": 53.394,
+      "ry": 1.35,
+      "s": 0.94
+    },
+    {
+      "target": "island.flora.coconutPalms:3",
+      "x": 43.712,
+      "z": 30.475,
+      "ry": 0.32,
+      "s": 0.96
+    },
+    {
+      "target": "island.flora.coconutPalms:6",
+      "x": 48.581,
+      "z": 20.352,
+      "ry": 4.15,
+      "s": 1.04
+    },
+    {
+      "target": "island.flora.coconutPalms:11",
+      "x": -22.744,
+      "z": 45.819,
+      "ry": 2.75,
+      "s": 0.96
+    },
+    {
+      "target": "island.flora.coconutPalms:12",
+      "x": -14.251,
+      "z": 52.901,
+      "ry": 6.07,
+      "s": 1.08
+    },
+    {
+      "target": "island.flora.coconutPalms:15",
+      "x": 40.085,
+      "z": 35.835,
+      "ry": -0.4363,
+      "s": 0.96
+    },
+    {
+      "target": "island.flora.coconutPalms:17",
+      "x": 35.949,
+      "z": 35.496,
+      "ry": 4.02,
+      "s": 0.94
+    },
+    {
+      "target": "island.flora.coconutPalms:19",
+      "x": -31.471,
+      "z": 40.714,
+      "ry": 2.16,
+      "s": 0.96
+    },
+    {
+      "target": "island.flora.bananaPlants:7",
+      "x": -17.344,
+      "z": 37.028,
+      "ry": 6.01,
+      "s": 1.02
+    },
+    {
+      "target": "island.flora.bananaPlants:11",
+      "x": -21.417,
+      "z": 25.347,
+      "ry": 3.88,
+      "s": 1.12
+    },
+    {
+      "target": "island.flora.bananaPlants:18",
+      "x": -21.811,
+      "z": 16.464,
+      "ry": 0.26,
+      "s": 1.03
+    },
+    {
+      "target": "island.flora.bambooClumps:4",
+      "x": 3.055,
+      "z": 2.268,
+      "ry": 4.69,
+      "s": 1.1
+    },
+    {
+      "target": "island.flora.bambooClumps:11",
+      "x": -34.254,
+      "z": 8.092,
+      "ry": 4.45,
+      "s": 0.96
+    },
+    {
+      "target": "island.flora.bambooClumps:13",
+      "x": -14.861,
+      "z": 36.329,
+      "ry": 1.92,
+      "s": 1.01
+    },
+    {
+      "target": "island.village.huts:0",
+      "x": -14.272,
+      "z": 25.144,
+      "ry": 3.1416,
+      "s": 1
+    },
+    {
+      "target": "island.village.huts:1",
+      "x": 5.793,
+      "z": 23.109,
+      "ry": 3.1416,
+      "s": 1
+    },
+    {
+      "target": "island.village.huts:2",
+      "x": 7.678,
+      "z": 37.13,
+      "ry": 0,
+      "s": 1
+    },
+    {
+      "target": "island.village.huts:3",
+      "x": 500,
+      "z": -500,
+      "ry": -3.1416,
+      "s": 1
+    },
+    {
+      "target": "island.village.hutRuins:1",
+      "x": 59.138,
+      "z": -59.386,
+      "ry": 2.8798,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:0",
+      "x": -7.255,
+      "z": 13.09,
+      "ry": 0.05,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:1",
+      "x": 4.854,
+      "z": 12.56,
+      "ry": -0.08,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:2",
+      "x": -11.406,
+      "z": 13.172,
+      "ry": 0,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:3",
+      "x": -14.541,
+      "z": 13.268,
+      "ry": 0,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:4",
+      "x": -14.855,
+      "z": 40.279,
+      "ry": 0.03,
+      "s": 1
+    },
+    {
+      "target": "island.village.fences:8",
+      "x": 1.411,
+      "z": 12.44,
+      "ry": -0.06,
+      "s": 1
+    },
+    {
+      "target": "island.village.dryingRacks:0",
+      "x": -5.776,
+      "z": 39.746,
+      "ry": 0.35,
+      "s": 1
+    },
+    {
+      "target": "island.village.dryingRacks:1",
+      "x": 34.729,
+      "z": 26.143,
+      "ry": -0.5,
+      "s": 1
+    },
+    {
+      "target": "island.village.dryingRacks:2",
+      "x": -0.829,
+      "z": 38.851,
+      "ry": 0.1571,
+      "s": 1
+    },
+    {
+      "target": "island.village.walkways:0",
+      "removed": true
+    },
+    {
+      "target": "island.village.walkways:1",
+      "x": 21.464,
+      "z": 50.353,
+      "ry": -1.1694,
+      "s": 1.45
+    },
+    {
+      "target": "island.village.walkways:2",
+      "x": 3.901,
+      "z": 27.445,
+      "ry": 0.0349,
+      "s": 1.4
+    },
+    {
+      "target": "island.village.totems:0",
+      "x": 15.954,
+      "z": 27.125,
+      "ry": 0.15,
+      "s": 1
+    },
+    {
+      "target": "island.shore.shoreRocks:0",
+      "x": 34.832,
+      "z": 47.491,
+      "ry": 0.4,
+      "s": 1
+    },
+    {
+      "target": "island.shore.shoreRocks:1",
+      "x": 47.005,
+      "z": 11.923,
+      "ry": 1.1,
+      "s": 1
+    },
+    {
+      "target": "island.shore.shoreRocks:8",
+      "x": -37.825,
+      "z": 34.91,
+      "ry": 0.2,
+      "s": 1
+    },
+    {
+      "target": "island.shore.shoreRocks:10",
+      "x": 1.814,
+      "z": 50.724,
+      "ry": 0.3,
+      "s": 1
+    },
+    {
+      "target": "island.shore.shoreRocks:11",
+      "x": -44.577,
+      "z": 23.316,
+      "ry": 0.5,
+      "s": 1
+    },
+    {
+      "target": "island.shore.jetties:0",
+      "x": 23.158,
+      "z": 54.003,
+      "ry": -1.1519,
+      "s": 1
+    },
+    {
+      "target": "island.shore.canoes:0",
+      "x": 13.415,
+      "z": 50.858,
+      "ry": 2.4435,
+      "s": 1
+    },
+    {
+      "target": "island.shore.driftwood:1",
+      "x": 9.023,
+      "z": 52.677,
+      "ry": -0.3316,
+      "s": 1
+    },
+    {
+      "target": "reuse.crates:1",
+      "x": -14.556,
+      "z": 44.643,
+      "ry": 0.9,
+      "s": 1
+    },
+    {
+      "target": "reuse.crates:3",
+      "x": -10.905,
+      "z": 45.604,
+      "ry": 1.2,
+      "s": 1
+    },
+    {
+      "target": "reuse.crates:5",
+      "x": -18.559,
+      "z": 22.599,
+      "ry": 0.6,
+      "s": 1
+    },
+    {
+      "target": "reuse.crates:6",
+      "x": -18.84,
+      "z": 20.193,
+      "ry": 1.8,
+      "s": 1
+    },
+    {
+      "target": "reuse.barrels:1",
+      "removed": true
+    },
+    {
+      "target": "reuse.barrels:3",
+      "x": -20.419,
+      "z": 20.275,
+      "ry": 0.8
+    },
+    {
+      "target": "reuse.barrels:7",
+      "removed": true
+    },
+    {
+      "target": "reuse.lowWalls:0",
+      "removed": true
+    },
+    {
+      "target": "reuse.lowWalls:1",
+      "removed": true
+    },
+    {
+      "target": "reuse.lowWalls:3",
+      "removed": true
+    },
+    {
+      "target": "reuse.stalls:0",
+      "x": -19.444,
+      "z": 6.69,
+      "ry": 0.3
+    },
+    {
+      "target": "reuse.stalls:1",
+      "x": 21.494,
+      "z": 25.633,
+      "ry": -0.4
+    }
+  ],
   "extras": []
 }

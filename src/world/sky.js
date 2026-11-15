@@ -31,6 +31,7 @@ export const SKY_FRAG = /* glsl */ `
   uniform vec3 uHorizon;
   uniform vec3 uDust;
   uniform vec3 uSunColor;
+  uniform float uSunHaloStrength;
   uniform vec3 uCloudColor;
   uniform vec3 uGround;
   // 1.0 = the original desert look; maps that want a cleaner sky can fade the cloud
@@ -76,9 +77,8 @@ export const SKY_FRAG = /* glsl */ `
     sky = mix(sky, uDust, clamp(band, 0.0, 1.0) * 0.55);
 
     // sun halo + disc (HDR so the bloom pass catches it)
-    sky += uSunColor * pow(sunDot, 6.0) * 0.16;
-    sky += uSunColor * pow(sunDot, 42.0) * 0.5;
-    sky += uSunColor * pow(sunDot, 900.0) * 1.4;
+    float halo = pow(sunDot, 6.0) * 0.16 + pow(sunDot, 42.0) * 0.5 + pow(sunDot, 900.0) * 1.4;
+    sky += uSunColor * (halo * uSunHaloStrength);
     float disc = smoothstep(0.99955, 0.99985, sunDot);
     sky += uSunColor * disc * 5.0;
 
@@ -141,6 +141,7 @@ function skySettings(environment) {
     horizon: vec3(s.horizon, DEFAULT_SKY.horizon),
     dust: vec3(s.dust, DEFAULT_SKY.dust),
     sunColor: vec3(s.sunColor, DEFAULT_SKY.sunColor),
+    sunHaloStrength: num(s.sunHaloStrength, 1),
     cloudColor: vec3(s.cloudColor, DEFAULT_SKY.cloudColor),
     cloudOpacity: num(s.cloudOpacity, 1),
     groundColor: vec3(s.groundColor, DEFAULT_SKY.groundColor),
@@ -179,6 +180,7 @@ export function createSkyMaterial(environment = null) {
       uHorizon: { value: new THREE.Color().setRGB(sky.horizon[0], sky.horizon[1], sky.horizon[2]) },
       uDust: { value: new THREE.Color().setRGB(sky.dust[0], sky.dust[1], sky.dust[2]) },
       uSunColor: { value: new THREE.Color().setRGB(sky.sunColor[0], sky.sunColor[1], sky.sunColor[2]) },
+      uSunHaloStrength: { value: sky.sunHaloStrength },
       uCloudColor: { value: new THREE.Color().setRGB(sky.cloudColor[0], sky.cloudColor[1], sky.cloudColor[2]) },
       uCloudOpacity: { value: sky.cloudOpacity },
       uGround: { value: new THREE.Color().setRGB(sky.groundColor[0], sky.groundColor[1], sky.groundColor[2]) },

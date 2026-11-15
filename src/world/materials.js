@@ -168,17 +168,18 @@ function createMaterials(tex) {
   M.mossStone = stdMaterial(tex.mossStone ?? tex.stone, {
     name: 'mossStone', vertexColors: true, envMapIntensity: 0.25,
   });
-  M.ruinStone = stdMaterial(tex.mossStone ?? tex.stone, {
+  const bedrock = tex.bedrock ?? tex.mossStone ?? tex.stone;
+  M.ruinStone = stdMaterial(bedrock, {
     name: 'ruinStone', color: 0xe4e0d2, vertexColors: true, envMapIntensity: 0.3,
   });
   // Second ruin key, painted on the SAME volcanic masonry texture instead of the desert
   // `stone` set. Audit pass-2 (D-05) found the ruins mixing `ruinStone` (moss-stone) with
   // the shared desert `stoneDark` — two unrelated stone textures side by side, which read
   // as a black/white checkerboard. Island ruins now use ruinStone + ruinStoneDark only.
-  M.ruinStoneDark = stdMaterial(tex.mossStone ?? tex.stone, {
+  M.ruinStoneDark = stdMaterial(bedrock, {
     name: 'ruinStoneDark', color: 0xbfb6a4, vertexColors: true, envMapIntensity: 0.26,
   });
-  M.shoreRock = stdMaterial(tex.mossStone ?? tex.stone, {
+  M.shoreRock = stdMaterial(bedrock, {
     name: 'shoreRock', color: 0xc6c2b6, envMapIntensity: 0.3,
   });
   M.beachSand = stdMaterial(tex.beachSand ?? tex.sand, {
@@ -207,7 +208,7 @@ function createMaterials(tex) {
   applyFoliageFx(M.canopy, { wind: 0.13, glow: 0.48, tint: [1.50, 1.34, 0.62] });
   applyFoliageFx(M.canopyDark, { wind: 0.11, glow: 0.28, tint: [1.26, 1.18, 0.56] });
   applyFoliageFx(M.canopyPale, { wind: 0.13, glow: 0.60, tint: [1.68, 1.52, 0.74] });
-  applyFoliageFx(M.vegLeaf, { wind: 0.15, glow: 0.52, tint: [1.52, 1.36, 0.62], vertexPacked: true, ao: 1 });
+  applyFoliageFx(M.vegLeaf, { wind: 0.15, glow: 0.42, tint: [1.18, 1.16, 0.91], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.vegLeafDark, { wind: 0.13, glow: 0.30, tint: [1.26, 1.18, 0.56], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.vegLeafPale, { wind: 0.15, glow: 0.64, tint: [1.70, 1.54, 0.76], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.grassBlade, { wind: 0.05, glow: 0.30, tint: [1.30, 1.30, 0.70] });

@@ -388,12 +388,12 @@ export function genIslandGiant(rng, spec) {
       thick: range(rng, spec.buttress.thickMin, spec.buttress.thickMax),
       curve: range(rng, -0.24, 0.24),
       seed: Math.round(rng() * 1000),
-      paws: [],
+      tips: [],
     };
     for (let k = 0; k < 3; k++) {
       const a = plate.az + plate.curve + range(rng, -0.5, 0.5);
       const rr = plate.out * range(rng, 0.82, 1.05);
-      plate.paws.push({ x: Math.cos(a) * rr, z: Math.sin(a) * rr, r: range(rng, 0.09, 0.16) });
+      plate.tips.push({ x: Math.cos(a) * rr, z: Math.sin(a) * rr, r: range(rng, 0.09, 0.16) });
     }
     buttresses.push(plate);
   }

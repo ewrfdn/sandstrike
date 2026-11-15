@@ -14,7 +14,7 @@
  *   thatch        V = straw down-slope (U repeats around the roof)
  *   bamboo        V = culm length, node rings across U (512x1024)
  *   tropicalBark  V = up the trunk
- *   mossStone     generic ashlar wall tile (1 tile = 2 m)
+ *   bedrock       fractured stone with bare and moss-covered surfaces
  *   woven         plain weave, weft along U, warp along V (1 tile = 1.5 m)
  *
  * `aniso` = anisotropy, `reg` = texture registration helper (dispose tracking).
@@ -23,12 +23,15 @@ import { makeThatch } from './thatch.js';
 import { makeTropicalBark } from './tropical-bark.js';
 import { makeBamboo } from './bamboo.js';
 import { makeMossStone } from './moss-stone.js';
+import { bakeBedrock, rockTextureSet } from './bedrock.js';
 import { makeWoven } from './woven-wall.js';
 
 export function makeIslandStructureTextures(aniso, reg, lib) {
   lib.thatch = makeThatch(aniso, reg);
   lib.tropicalBark = makeTropicalBark(aniso, reg);
   lib.bamboo = makeBamboo(aniso, reg);
-  lib.mossStone = makeMossStone(aniso, reg);
+  const base = bakeBedrock();
+  lib.bedrock = rockTextureSet(base, aniso, reg);
+  lib.mossStone = makeMossStone(aniso, reg, base);
   lib.woven = makeWoven(aniso, reg);
 }

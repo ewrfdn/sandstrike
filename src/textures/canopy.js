@@ -30,8 +30,7 @@
  *     (`source-atop` stroke before the fill) => cheap per-leaf depth separation;
  *   - each blade picks its own slightly-shifted palette + serrated margin + rim light,
  *     so no two leaves in a cluster are identical;
- *   - veins are a dark groove + light ridge, plus a soft gloss streak and a warm
- *     backlit tip gradient;
+ *   - veins are a dark groove + light ridge; the foliage shader supplies backlighting;
  *   - insect holes are true alpha punches with a necrotic rim; dew beads sit on the
  *     broad cells;
  *   - every cell keeps a >=6% empty margin (mip bleed guard), RGB is bled into the
@@ -55,18 +54,18 @@ const NORMAL_STRENGTH = 2.8;
 // ---------------------------------------------------------------------------
 
 const GREEN = {
-  base: '#31532a', dark: '#263f20', mid: '#4b7a36', light: '#6f9c46',
-  ridge: '#93b95f', edge: '#22391b', vein: '#213c19', gloss: '#d6eaa6',
+  base: '#355444', dark: '#293f34', mid: '#50745b', light: '#739374',
+  ridge: '#92a589', edge: '#263b2e', vein: '#2e4435', gloss: '#cdd8bf',
 };
 
 const DEEP = {
-  base: '#274423', dark: '#1d341b', mid: '#3d662e', light: '#568339',
-  ridge: '#74a04c', edge: '#1a2f16', vein: '#193014', gloss: '#b6d488',
+  base: '#2a483e', dark: '#223930', mid: '#406456', light: '#628174',
+  ridge: '#849b89', edge: '#20352d', vein: '#233c31', gloss: '#bdcdbd',
 };
 
 const PALE = {
-  base: '#6f8f3e', dark: '#5a7836', mid: '#93b25a', light: '#b7cc78',
-  ridge: '#d3e294', edge: '#5c7733', vein: '#617d36', gloss: '#f2f7c0',
+  base: '#64784b', dark: '#505f3d', mid: '#869766', light: '#abb789',
+  ridge: '#c1c9a0', edge: '#526341', vein: '#596c47', gloss: '#e3e5c6',
 };
 
 const DRY = {
@@ -153,8 +152,7 @@ function paintBlade(ctx, { len, wid, palette, rng, shape = 0.7, lean = 0, mottli
   const g = ctx.createLinearGradient(-len * 0.05, 0, len * 1.02, 0);
   g.addColorStop(0, pal.base);
   g.addColorStop(0.26, pal.mid);
-  g.addColorStop(0.7, pal.light);
-  g.addColorStop(1, pal.ridge);
+  g.addColorStop(1, pal.light);
   ctx.fillStyle = g;
   ctx.fill();
 
@@ -183,13 +181,6 @@ function paintBlade(ctx, { len, wid, palette, rng, shape = 0.7, lean = 0, mottli
     ctx.fillStyle = mg;
     ctx.fillRect(len * s - rr, yy - rr, rr * 2, rr * 2);
   }
-
-  // warm backlit tip: light bleeding through the thinnest part of the blade
-  const tip = ctx.createLinearGradient(len * 0.5, 0, len, 0);
-  tip.addColorStop(0, 'rgba(232,255,168,0)');
-  tip.addColorStop(1, 'rgba(236,255,180,0.20)');
-  ctx.fillStyle = tip;
-  ctx.fillRect(len * 0.5, -halfW, len * 0.5, halfW * 2);
 
   // secondary veins: dark groove + light ridge, angled towards the tip
   const pairs = Math.max(5, Math.round(len / 24));
@@ -230,16 +221,6 @@ function paintBlade(ctx, { len, wid, palette, rng, shape = 0.7, lean = 0, mottli
   ctx.strokeStyle = pal.ridge;
   ctx.globalAlpha = 0.34;
   ctx.lineWidth = Math.max(1, len * 0.0085);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  // gloss streak: a narrow specular band along the upper third of the blade
-  ctx.beginPath();
-  ctx.moveTo(len * 0.1, -halfW * 0.34);
-  ctx.quadraticCurveTo(len * 0.5, -halfW * 0.46 + lean * 0.7, len * 0.9, -halfW * 0.14 + lean * 0.1);
-  ctx.strokeStyle = pal.gloss;
-  ctx.globalAlpha = 0.16;
-  ctx.lineWidth = Math.max(1.4, len * 0.02);
   ctx.stroke();
   ctx.globalAlpha = 1;
 

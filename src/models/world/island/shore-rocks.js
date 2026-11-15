@@ -127,10 +127,6 @@ export const meta = { id: 'shore-rocks', kind: 'world', group: 'shore', label: '
  *   - applies non-uniform scale so each block is a distinct squashed / elongated rock.
  */
 function smoothRockGeo(r, { detail = 2, seed = 1, flatten = 0.72, tile = 1.0, lump = 0.22, fine = 0.07, sx = 1, sy = 1, sz = 1, facet = 0.55 } = {}) {
-  // 2.6x the old 1 m tile: the ashlar joints of the mossStone map stop reading as
-  // a brick wall wrapped over a boulder (audit D-09).
-  const TILE_SCALE = 2.6;
-  const tileU = tile * TILE_SCALE;
   const geo = new THREE.IcosahedronGeometry(r, detail);
   const pos = geo.attributes.position;
   const v = new THREE.Vector3();
@@ -194,23 +190,16 @@ function smoothRockGeo(r, { detail = 2, seed = 1, flatten = 0.72, tile = 1.0, lu
     normals[i * 3 + 2] = nz * inv;
   }
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  // spherical UVs scaled to world metres (texture tile = `tile` metres)
+  // IcosahedronGeometry already unwraps triangles crossing the longitude seam.
+  // Whole turns keep both sides on the same texel; use metre-scale relief on large rocks.
   const uv = geo.attributes.uv;
-  const maxY = r * sy * flatten * 1.16;
-  // per-boulder UV rotation + offset (seeded), so neighbouring shells never line up
-  const uOff = Math.sin(seed * 12.9898) * 0.5 + 0.5;
-  const vOff = Math.sin(seed * 78.233) * 0.5 + 0.5;
-  const rot = (Math.sin(seed * 39.346) * 0.5 + 0.5) * Math.PI * 2;
-  const cosR = Math.cos(rot);
-  const sinR = Math.sin(rot);
+  const tileSize = tile * 1.6;
+  const turns = Math.max(1, Math.round(TAU * r * (sx + sz) * 0.5 / tileSize));
+  const uOff = vcHash(seed, 1);
+  const vOff = vcHash(seed, 2);
   for (let i = 0; i < uv.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const a = Math.atan2(v.z, v.x) + rot;
-    const u = ((a / (Math.PI * 2) + 0.5) * ((Math.PI * 2 * r) / tileU) + uOff);
-    const vv = ((Math.asin(Math.max(-1, Math.min(1, v.y / maxY))) / Math.PI + 0.5) * ((Math.PI * r) / tileU) + vOff);
-    uv.setXY(i, u, vv);
+    uv.setXY(i, uv.getX(i) * turns + uOff, uv.getY(i) * Math.PI * r * sy * flatten / tileSize + vOff);
   }
-  void cosR; void sinR;
   uv.needsUpdate = true;
   return geo;
 }

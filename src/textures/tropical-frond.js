@@ -7,7 +7,7 @@
  * that bows from (10,128) to (248,128) through (128,116), with two rows of
  * leaflets fanning up / down — so the existing palm frond geometry (whose
  * `ribBandUV()` samples the rib band around v = 0.5) keeps working unchanged.
- * Only the palette is different: saturated rainforest green with wet highlights
+ * Only the palette is different: muted palm green with wet highlights
  * and dew instead of the dusty desert olive.
  *
  * Texture set contract:
@@ -95,8 +95,8 @@ function buildLeaflets(rng) {
         tx: tipX,
         ty: tipY,
         w: 4.2 + rng() * 2.6,
-        hue: 92 + rng() * 24,
-        sat: 30 + rng() * 24,
+        hue: 106 + rng() * 22,
+        sat: 18 + rng() * 16,
         light: 23 + rng() * 13,
         dry: rng(),
       });
@@ -168,9 +168,9 @@ export function makeTropicalFrond(aniso, reg) {
 
   // ---- central rib (the opaque band the palm UVs sample) -------------------
   const ribGrad = ctx.createLinearGradient(8, 0, 250, 0);
-  ribGrad.addColorStop(0, 'hsl(103, 34%, 26%)');
-  ribGrad.addColorStop(0.35, 'hsl(98, 38%, 31%)');
-  ribGrad.addColorStop(1, 'hsl(94, 40%, 34%)');
+  ribGrad.addColorStop(0, 'hsl(114, 22%, 26%)');
+  ribGrad.addColorStop(0.35, 'hsl(108, 24%, 31%)');
+  ribGrad.addColorStop(1, 'hsl(102, 26%, 34%)');
   ctx.strokeStyle = ribGrad;
   ctx.lineWidth = 7;
   ctx.lineCap = 'round';
@@ -180,7 +180,7 @@ export function makeTropicalFrond(aniso, reg) {
   ctx.stroke();
   // raised core + shadowed underside
   ctx.lineWidth = 3;
-  ctx.strokeStyle = 'hsl(96, 44%, 39%)';
+  ctx.strokeStyle = 'hsl(106, 26%, 39%)';
   ctx.stroke();
   ctx.save();
   ctx.translate(0, 2.6);

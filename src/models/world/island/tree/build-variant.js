@@ -6,12 +6,11 @@
  *   1. skeleton   — genIslandGiant (curves + envelope + pads + shell points)
  *   2. radii      — pipeRadii (radius from carried leaf area, trunk continuity)
  *   3. wood       — BarkAccum: trunk (with buttress flare/flutes), limbs, twigs,
- *                   buttress plates, root paws, lianas, hanging vines, epiphytes
+ *                   integrated buttresses, feeder roots, lianas, hanging vines, epiphytes
  *   4. leaves     — LeafAccum: pad cards, twig sprays, limb masses, low shade fans,
  *                   crown skirt, shell cards (with sky windows), top flush, vines,
  *                   epiphytes, litter
  *   5. bake       — wood vertex colour = AO + moss; leaf vertex colour = (AO, flex, hue)
- *   6. ground     — shift so minY ≈ -0.01 m
  *
  * Two outputs only (wood / leaves) => two draw calls per variant. `lod: 'map'` halves
  * the wood ring counts and skips every second decorative branch, `density` scales the
@@ -608,13 +607,7 @@ export function buildTreeVariant(spec, opts = {}) {
   };
 
   // ------------------------------------------------------------------ wood
-  wood.addBranch(tree.trunk, {
-    radial: map ? 9 : 12,
-    stride: map ? 2 : 1,
-    tile: 1.3,
-    disp: spec.trunk,
-    dispLen: spec.trunkH,
-  });
+  wood.addTrunk(tree.trunk, tree.buttresses, spec, map ? 2 : 1);
   for (const limb of tree.limbs) {
     wood.addBranch(limb, { radial: map ? 5 : 7, stride: map ? 2 : 1, tile: 1.25 });
   }
@@ -635,34 +628,17 @@ export function buildTreeVariant(spec, opts = {}) {
     if (map && tree.shellTwigs.indexOf(tw) % 2 === 1) continue;
     wood.addBranch(tw, { radial: 3, stride: 2, tile: 0.8 });
   }
-  // buttress plates + root paws + feeding roots
-  for (const b of tree.buttresses) {
-    wood.addButtress(b, { sections: map ? 8 : 12, tile: 1.15 });
-    for (let i = 0; i < b.paws.length; i++) {
-      if (map && i === 2) continue;
-      const paw = b.paws[i];
-      wood.addRock(new THREE.Vector3(paw.x, paw.r * 0.35, paw.z), paw.r, {
-        seed: 31 + Math.round(paw.x * 7 + paw.z * 5),
-        flatten: 0.6,
-        tile: 1.4,
-      });
-    }
-    // thin feeding roots snaking through the litter
-    const ax = Math.cos(b.az + b.curve);
-    const az = Math.sin(b.az + b.curve);
-    const rootCount = map ? 1 : 2;
-    for (let i = 0; i < rootCount; i++) {
-      const spread = (i - 0.5) * 0.7;
-      const pts = [];
-      for (let k = 0; k <= 3; k++) {
-        const d = b.out - 0.2 + k * 0.3;
-        pts.push(new THREE.Vector3(
-          Math.cos(b.az + b.curve + spread * 0.3) * d * 0.9 + ax * spread * 0.2,
-          0.03 + k * 0.008,
-          Math.sin(b.az + b.curve + spread * 0.3) * d * 0.9 + az * spread * 0.2
-        ));
-      }
-      wood.addTube(pts, (t) => 0.03 * (1 - t * 0.78), { radial: 3, tile: 1.2 });
+  // Each smaller root emerges from a buttress flank and tapers below the soil.
+  for (const root of tree.buttresses) {
+    const angle = root.az + root.curve * 0.5;
+    const start = new THREE.Vector3(Math.cos(angle) * root.out * 0.52, 0.045, Math.sin(angle) * root.out * 0.52);
+    for (const tip of root.tips.slice(0, map ? 1 : 2)) {
+      const end = new THREE.Vector3(tip.x, -0.025, tip.z);
+      const mid = start.clone().lerp(end, 0.55);
+      mid.x -= Math.sin(angle) * root.curve * 0.4;
+      mid.z += Math.cos(angle) * root.curve * 0.4;
+      mid.y = 0.035;
+      wood.addTube([start, mid, end], t => tip.r * 0.54 * (1 - 0.9 * t), { radial: 5, tile: 1.2 });
     }
   }
   // lianas + hanging vines
@@ -717,22 +693,6 @@ export function buildTreeVariant(spec, opts = {}) {
   // ------------------------------------------------------------- finalise geo
   const woodGeo = wood.build('tree-wood');
   const leafGeo = leaves.build('tree-leaves');
-
-  // rest the tree on the ground: shift so the lowest point is just below y=0
-  let minY = Infinity;
-  for (const geo of [woodGeo, leafGeo]) {
-    const pos = geo.attributes.position;
-    for (let i = 1; i < pos.array.length; i += 3) if (pos.array[i] < minY) minY = pos.array[i];
-  }
-  if (Number.isFinite(minY)) {
-    const dy = -0.012 - minY;
-    woodGeo.translate(0, dy, 0);
-    leafGeo.translate(0, dy, 0);
-    woodGeo.computeBoundingBox();
-    woodGeo.computeBoundingSphere();
-    leafGeo.computeBoundingBox();
-    leafGeo.computeBoundingSphere();
-  }
 
   const woodTris = woodGeo.index ? woodGeo.index.count / 3 : woodGeo.attributes.position.count / 3;
   const leafTris = leafGeo.attributes.position.count / 3;
