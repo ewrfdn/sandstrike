@@ -93,12 +93,27 @@ function isTypingTarget(target) {
  * @param {object} options
  * @param {HTMLCanvasElement} options.canvas canvas the renderer draws into
  * @param {string} [options.quality] one of src/world/quality.js ids (default 'high')
+ * @param {object} [options.worldOptions] extra options forwarded to `createWorld()`
+ *        (the map editor passes `{ skipPlacements: true }`); never stored.
+ * @param {{onPointerDown?:Function,onPointerMove?:Function,onPointerUp?:Function,onDeactivate?:Function}|null} [options.interaction]
+ *        Optional gesture hooks for embedders (the map editor). `onPointerDown`
+ *        returning `true` swallows the gesture before the free-fly camera starts;
+ *        move/up are always forwarded to the hooks first. Omit the whole object
+ *        to keep the viewer behaviour byte-for-byte identical.
  * @param {(progress:number, label:string)=>void} [options.onProgress] world build progress 0..1
  * @param {(state:object)=>void} [options.onFrame] throttled (~5 Hz) camera/render stats
  * @param {(error:Error)=>void} [options.onError] world build / render loop failures
  * @returns {object} stage controller (see the object at the bottom of this file)
  */
-export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, onError } = {}) {
+export function createMapStage({
+  canvas,
+  quality = 'high',
+  worldOptions = null,
+  interaction = null,
+  onProgress,
+  onFrame,
+  onError,
+} = {}) {
   if (!canvas || typeof canvas.getContext !== 'function') {
     throw new Error('[map-stage] createMapStage requires a <canvas> element');
   }
@@ -195,6 +210,22 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
     }
   }
 
+  /**
+   * Forward an embedder gesture hook (map editor). Returns true when the hook
+   * consumed the event (pointer down: do not start camera look). A hook that
+   * throws is disabled for the rest of the frame instead of breaking input.
+   * @returns {boolean}
+   */
+  function callInteraction(name, event) {
+    if (!interaction || typeof interaction[name] !== 'function') return false;
+    try {
+      return interaction[name](event) === true;
+    } catch (error) {
+      console.warn(`[map-stage] interaction.${name} failed`, error);
+      return false;
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Camera helpers
   // -------------------------------------------------------------------------
@@ -247,6 +278,12 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
 
   function onPointerDown(event) {
     if (!active || disposed) return;
+    // The embedder gets the first look at the gesture; `true` means "mine"
+    // (e.g. the map editor starting a placement drag) and the camera stays put.
+    if (callInteraction('onPointerDown', event)) {
+      event.preventDefault?.();
+      return;
+    }
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     dragging = true;
     dragPointerId = event.pointerId;
@@ -262,7 +299,12 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
   }
 
   function onPointerMove(event) {
-    if (!active || disposed || !dragging) return;
+    if (!active || disposed) return;
+    if (callInteraction('onPointerMove', event)) {
+      event.preventDefault?.();
+      return;
+    }
+    if (!dragging) return;
     const dx = event.clientX - lastPointerX;
     const dy = event.clientY - lastPointerY;
     lastPointerX = event.clientX;
@@ -290,8 +332,13 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
 
   function onPointerUp(event) {
     if (event && typeof event.pointerId === 'number' && dragPointerId !== null && event.pointerId !== dragPointerId) {
+      // Let the embedder clear its own gesture even for a foreign pointer id.
+      callInteraction('onPointerUp', event);
       return;
     }
+    // Move/up always reach the embedder first (spec §5.4); the camera drag (if
+    // any) still ends afterwards so a swallowed gesture cannot wedge the view.
+    callInteraction('onPointerUp', event);
     endDrag();
   }
 
@@ -305,6 +352,14 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
   function clearInput() {
     keys.clear();
     endDrag();
+    // Tell the embedder to abort any in-flight gesture (stage deactivate / blur).
+    if (interaction && typeof interaction.onDeactivate === 'function') {
+      try {
+        interaction.onDeactivate();
+      } catch (error) {
+        console.warn('[map-stage] interaction.onDeactivate failed', error);
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -468,6 +523,9 @@ export function createMapStage({ canvas, quality = 'high', onProgress, onFrame, 
     let nextWorld;
     try {
       nextWorld = await createWorld(scene, renderer, {
+        // `worldOptions` lets the map editor boot the world without placements so
+        // it can build editable per-placement groups itself (spec §5.2).
+        ...(worldOptions && typeof worldOptions === 'object' ? worldOptions : {}),
         quality: stageQuality,
         mapId: wanted,
         onProgress: (progress, label) => reportProgress(progress, label),

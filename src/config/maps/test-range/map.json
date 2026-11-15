@@ -22,6 +22,7 @@
     "architecture": "architecture.json",
     "props": "props.json",
     "dressing": "dressing.json",
-    "spawns": "spawns.json"
+    "spawns": "spawns.json",
+    "placements": "placements.json"
   }
 }

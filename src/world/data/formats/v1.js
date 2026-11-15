@@ -6,7 +6,7 @@
  * the normalised `ctx.data` object the world builders consume:
  *
  *   { id, name, subtitle, description, format,
- *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings,
+ *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
  *     layout, terrain, environment, dressing }
  *
  * The `layout` object is byte-for-byte identical (values and derived formulas) to the old
@@ -16,7 +16,7 @@
  *
  * Pure data module: no `three`, no DOM.
  */
-import { MAP_FORMAT, deepClone, withDefaults } from '../schema.js';
+import { MAP_FORMAT, deepClone, normalizePlacements, withDefaults } from '../schema.js';
 import { buildCollisionBoxes, buildWarnings, resolveEnemySpawns } from '../collision.js';
 
 export const FORMAT = MAP_FORMAT;
@@ -196,6 +196,7 @@ export function normalize(source) {
     props: deepClone(source?.parts?.props ?? {}),
     dressing: deepClone(source?.parts?.dressing ?? {}),
     spawns: deepClone(source?.parts?.spawns ?? {}),
+    placements: deepClone(source?.parts?.placements ?? null),
   };
   requireParts(parts, mapId);
 
@@ -263,6 +264,10 @@ export function normalize(source) {
   const terrain = withDefaults(parts.terrain, TERRAIN_DEFAULTS);
   const environment = withDefaults(parts.environment, ENVIRONMENT_DEFAULTS);
   const dressing = withDefaults(parts.dressing, DRESSING_DEFAULTS);
+  // Editor-placed world props (visual-only in v1, no collision). The data layer does not
+  // validate model ids — it cannot import the model catalog in Node; runtime skips unknown
+  // ids and the editor UI / server enforce them.
+  const placements = normalizePlacements(parts.placements);
 
   return {
     id: mapId,
@@ -276,6 +281,7 @@ export function normalize(source) {
     mapBounds,
     landmarks,
     warnings,
+    placements,
     layout,
     terrain,
     environment,

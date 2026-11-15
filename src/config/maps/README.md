@@ -1,7 +1,7 @@
 # SANDSTRIKE 地图配置（`src/config/maps/`）
 
 本目录是关卡格式的唯一数据源：**一张地图 = 一个文件夹**，里面是一个清单（`map.json`）加若干可组合的
-JSON 部件（terrain / environment / architecture / props / dressing / spawns）。游戏启动时由
+JSON 部件（terrain / environment / architecture / props / dressing / spawns / placements）。游戏启动时由
 `src/world/data/` 的加载器按 `map.json.format` 分派适配器，把 JSON 规范化成世界构建器消费的
 `ctx.data`（旧的 `buildWorldData()` 返回值 + 新增的 terrain/environment/dressing）。
 
@@ -32,7 +32,8 @@ src/config/maps/
     props.json            # 道具/英雄道具布局 + 显式道具碰撞体
     dressing.json         # 贴花/海报/灯笼/点光/烟雾/横幅请求
     spawns.json           # 玩家/敌人出生候选、地标、解析参数
-  test-range/             # 第二张地图（同样的 7 个 JSON 部件，内容独立）
+    placements.json       # 地图编辑器布置（visual-only；由 dev tools 地图编辑器写回）
+  test-range/             # 第二张地图（同样的 8 个 JSON 部件，内容独立）
   island-01/              # 第三张地图：ATOLL 09 热带海岛（format sandstrike/map@2）
     map.json              # 清单：format/id/name/bounds/playerSpawn/parts
     terrain.json          # 岛形/沙滩/海底/环礁岩脊/海水
@@ -41,6 +42,7 @@ src/config/maps/
     props.json            # 植被摆放 + 复用道具
     dressing.json         # 氛围覆盖
     spawns.json           # 玩家出生/敌人候选/地标/解析参数
+    placements.json       # 地图编辑器布置（visual-only；由 dev tools 地图编辑器写回）
 ```
 
 ## 通用约定
@@ -75,7 +77,8 @@ src/config/maps/
   "playerSpawn": { "x": 0, "y": 0, "z": 26, "yaw": 0 },
   "parts": { "terrain": "terrain.json", "environment": "environment.json",
              "architecture": "architecture.json", "props": "props.json",
-             "dressing": "dressing.json", "spawns": "spawns.json" }
+             "dressing": "dressing.json", "spawns": "spawns.json",
+             "placements": "placements.json" }
 }
 ```
 
@@ -86,7 +89,7 @@ src/config/maps/
 | `name` / `subtitle` / `description` | 展示用文案（菜单/加载界面/文档） |
 | `bounds` | 地图逻辑边界（`world.mapBounds`） |
 | `playerSpawn` | 玩家出生点（`x,y,z` + `yaw` 弧度） |
-| `parts` | 部件文件名清单（文档性引用；实际 import 在 `index.js`） |
+| `parts` | 部件文件名清单（文档性引用；实际 import 在 `index.js`）。`placements` 是新增的地图编辑器部件，见下 |
 
 ### `terrain.json` — 地形
 
@@ -266,10 +269,44 @@ src/config/maps/
   留空，`minCount` 少于多少会告警。缺省即上表数值（也是旧地图的硬编码值）。
 - 警告（`data.warnings`）由碰撞体 + 解析结果自动生成，无需手填。
 
+### `placements.json` — 地图编辑器布置（新增部件）
+
+由 dev tools 的 **MAP EDITOR（地图编辑器，`dev_tools/ui/`）** 可视化摆放并写回；游戏与地图查看器读取后由
+`src/world/placements.js` 实例化。**v1 只做视觉摆放：放置物没有碰撞体，也不影响通行/AI 寻路。**
+
+```json
+{
+  "version": 1,
+  "placements": [
+    { "model": "crate", "x": -2.6, "y": 0, "z": 23.4, "ry": 0.2, "s": 1 }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `version` | number | 格式版本，目前固定为 `1`（编辑器 SAVE 总是写 1） |
+| `placements` | array | 布置条目数组（编辑 server 上限 2000 条） |
+| `model` | string | `MODEL_CATALOG` 的模型 id（必须 `kind === 'world'` 且带 `build()`），≤ 64 字符 |
+| `x` / `y` / `z` | number | 世界坐标（米）；`y` = 模型**底面**高度，缺省 0；范围 [-500, 500] |
+| `ry` | number | 绕 Y 轴旋转（弧度），缺省 0，任意有限值 |
+| `s` | number | 均匀缩放，缺省 1，范围 0.05–10 |
+
+- `map.json.parts.placements` 声明本部件，注册表 `index.js` 静态 import；map@1（`v1.js`）/ map@2（`v2.js`）
+  适配器把它规范化为 `ctx.data.placements`（纯数据，可 `structuredClone`）。文件缺失等价于空数组。
+- 校验：`validateMapData()` 要求 `model` 为非空字符串、坐标/角度/缩放为有限数、`s` 在范围内，坏条目报错；
+  `scripts/world-check.mjs` 的 `REQUIRED_PARTS` 已包含 `placements`（缺文件会失败）。运行时 `buildPlacements()`
+  对未知 model id 打 `console.warn` 并跳过，不让整张地图崩掉。
+- **由编辑器写盘**：本地编辑 server（`dev_tools/server/`）通过 `PUT /api/editor/maps/:id/placements` 原子写本文件，
+  固定 2 空格缩进、字段顺序 `model,x,y,z,ry,s`、结尾换行。手工微调是允许的，但请保持这个 schema/顺序；
+  编辑器以文件内容为唯一来源，之后任何一次 SAVE 都会整体重写本文件。
+- v1 非目标：碰撞 footprint、撤销/重做、多选、网格吸附、拖拽旋转手柄、地图切换；后续版本才加碰撞字段。详见
+  `dev_tools/MAP_EDITOR_SPEC.md`。
+
 ### `sandstrike/map@2` — 热带海岛格式（`island-01`）
 
-第二套关卡格式，专门服务"四面环水的封闭小岛"。文件夹仍然只需上面 6 个部件，但每个部件的语义不同
-（完整设计见仓库根目录 **`ISLAND_MAP_SPEC.md`**）：
+第二套关卡格式，专门服务"四面环水的封闭小岛"。文件夹仍然是 `map.json` + 上述 JSON 部件（外加每张地图都有的
+`placements.json`），但每个部件的语义不同（完整设计见仓库根目录 **`ISLAND_MAP_SPEC.md`**）：
 
 | 部件 | map@2 语义 |
 | --- | --- |
@@ -280,6 +317,7 @@ src/config/maps/
 | `props.json` | `flora`（9 种植被摆放）+ `reuse`（crates/barrels/lowWalls/stalls/campfires） |
 | `dressing.json` | 氛围覆盖（pollen/mist/birds 数量）；map@2 不建前哨贴花/横幅 |
 | `spawns.json` | `playerSpawn` + `enemies: [{x,z,label}]` + `landmarks` + `resolve`（同 map@1 参数） |
+| `placements.json` | 与 map@1 同构：`{version, placements:[{model,x,y,z,ry,s}]}`，由地图编辑器维护，visual-only |
 
 关键约定（与 map@1 最大区别）：
 
@@ -308,6 +346,7 @@ src/config/maps/
    `with { type: 'json' }`），并在 `MAP_SOURCES` 里加一个条目：
    ```js
    import demoMap from './<new-id>/map.json' with { type: 'json' };
+   import demoPlacements from './<new-id>/placements.json' with { type: 'json' };
    // ...其它部件同理
    export const MAP_SOURCES = Object.freeze({
      'outpost-07': Object.freeze({ manifest: outpostMap, parts: { /* ... */ } }),
@@ -315,10 +354,13 @@ src/config/maps/
        manifest: demoMap,
        parts: { terrain: demoTerrain, environment: demoEnvironment,
                 architecture: demoArchitecture, props: demoProps,
-                dressing: demoDressing, spawns: demoSpawns },
+                dressing: demoDressing, spawns: demoSpawns,
+                placements: demoPlacements },
      }),
    });
    ```
+   新地图的 `placements.json` 先放 `{ "version": 1, "placements": [] }`（复制 `outpost-07/` 时会一起带过来），
+   之后用 dev tools 的地图编辑器摆好再 SAVE 回写。
 4. 需要默认切到新图就改 `DEFAULT_MAP_ID`；否则用 `?map=<new-id>` 进入。
 5. 在 Node 里跑一次冒烟（无需浏览器）：
    ```bash
@@ -352,6 +394,7 @@ warnings: [string],
 layout: { walls, boundary, towers, buildings, blocks, lowWalls, pillars, tunnelPiers,
           arches, tunnelArches, crates, barrels, sandbagRuns, palms, lampPosts,
           gatePiers, stalls, hero, siteArches, looseCrates, tireStacks, sackPiles },
+placements: [{model,x,y,z,ry,s}],                            // 地图编辑器布置（visual-only，纯数据）
 terrain, environment, dressing                                // 构建器直接消费
 ```
 
@@ -366,8 +409,10 @@ terrain, environment, dressing                                // 构建器直接
 ## 校验与自检
 
 - 运行期：`loadMap()` 会做 manifest / format / 纯数据 / `validateMapData()` 校验，失败即抛错。
-- 一键校验所有已注册地图：`npm run check:maps`（等价于 `node scripts/world-check.mjs`），完整静态检查入口是
-  `node scripts/check.mjs`。
+- 一键校验所有已注册地图：`npm run check:maps`（等价于 `node scripts/world-check.mjs`，`REQUIRED_PARTS` 含
+  `placements`），完整静态检查入口是 `node scripts/check.mjs`。
+- 编辑 server 的独立验证：`npm run qa:editor-api`（纯 Node：路由 / 校验 / 原子写 / 路径穿越）；浏览器端编辑器
+  冒烟在 `npm run qa:devtools`（SAVE 写到 `.scratch/` 沙箱，不动真实地图 JSON）。
 - 视觉 / 数据 before-after：`node scripts/world-verify.mjs --tag=after` 再
   `node scripts/world-verify.mjs --compare=before,after`（固定相机截图 + 世界数据逐元素比较，输出在
   `.scratch/maps-refactor/verify/`，该目录 gitignored）。
@@ -387,4 +432,7 @@ terrain, environment, dressing                                // 构建器直接
 - 海岛地图（map@2）的碰撞由 footprint 表自动派生：结构/复用道具看 `FOOTPRINTS`，实体植被看
   `VEGETATION_FOOTPRINTS`（只包树干/竹竿/倒木本体，不包树冠）。如果新模型加入岛图，需要在对应表里补一条；
   叶卡类模型（灌木/芭蕉/蕨/草/藤）继续标记为无碰撞，`world-check` 的 island 植被断言会检查这条边界。
+- 地图编辑器的 v1 布置（`placements.json`）只有视觉、没有碰撞/寻路，也不参与 `collisionBoxes` 派生；编辑器
+  只管理这一个文件，不改 `props.json` / `architecture.json` 里的 authored 布置。roadmap 见
+  `dev_tools/MAP_EDITOR_SPEC.md §7`。
 

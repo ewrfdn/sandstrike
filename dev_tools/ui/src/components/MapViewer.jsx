@@ -17,6 +17,11 @@
  *   window.__mapStage.state()               -> live stats snapshot
  *   window.__mapStage.loadMap('island-01')  -> Promise<summary>
  *   window.__mapStage.setActive(bool) / setSpeed(n) / resetCamera() / resize()
+ *
+ * Map editor entry: pass `onEdit(mapId)` to render the "EDIT LAYOUT / 编辑布置"
+ * button (enabled once the world is ready). `reloadToken` (number) force-reloads
+ * the current map when it changes — App bumps it after leaving the editor so the
+ * freshly saved placements are rebuilt into the viewer world.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_MAP_ID } from '../../../../src/world/data/index.js';
@@ -71,7 +76,13 @@ function Stat({ label, children, warn = false }) {
   );
 }
 
-export default function MapViewer({ active = true, quality = 'high', automation = false }) {
+export default function MapViewer({
+  active = true,
+  quality = 'high',
+  automation = false,
+  onEdit = null,
+  reloadToken = 0,
+}) {
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
   const aliveRef = useRef(false);
@@ -82,6 +93,8 @@ export default function MapViewer({ active = true, quality = 'high', automation 
   /** Quality is read at stage creation; kept in a ref so the mount effect stays [] */
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
+  /** Last handled external reload request (App bumps it after the editor saves). */
+  const reloadTokenRef = useRef(reloadToken);
 
   const [maps, setMaps] = useState([]);
   const [activeMapId, setActiveMapId] = useState(null);
@@ -189,6 +202,15 @@ export default function MapViewer({ active = true, quality = 'high', automation 
     stageRef.current?.setQuality(quality);
   }, [quality]);
 
+  // External reload request — App bumps `reloadToken` after leaving the map
+  // editor so the world is rebuilt and the saved placements show up (spec §6.2).
+  useEffect(() => {
+    if (reloadTokenRef.current === reloadToken) return;
+    reloadTokenRef.current = reloadToken;
+    if (!aliveRef.current || !activeMapId) return;
+    void runLoad(activeMapId, { keepCamera: true, replaceUrl: false });
+  }, [reloadToken, activeMapId, runLoad]);
+
   // -------------------------------------------------------------------------
   // UI handlers
   // -------------------------------------------------------------------------
@@ -217,6 +239,16 @@ export default function MapViewer({ active = true, quality = 'high', automation 
     stageRef.current?.setSpeed(value);
   }, []);
 
+  /** Open the v1 map editor for the currently loaded map (button + deep link). */
+  const enterEditor = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const snapshot = stage.state();
+    const id = snapshot.mapId || activeMapId;
+    if (!snapshot.ready || !id) return;
+    onEdit?.(id);
+  }, [activeMapId, onEdit]);
+
   // -------------------------------------------------------------------------
   // Automation mode: raw full-bleed canvas, no chrome at all.
   // -------------------------------------------------------------------------
@@ -225,6 +257,7 @@ export default function MapViewer({ active = true, quality = 'high', automation 
   }
 
   const snapshot = stats || {};
+  const ready = Boolean(snapshot.ready);
   const position = Array.isArray(snapshot.position) ? snapshot.position : [0, 0, 0];
   const yawDeg = Number.isFinite(snapshot.yaw) ? ((snapshot.yaw * RAD_TO_DEG) % 360 + 360) % 360 : null;
   const pitchDeg = Number.isFinite(snapshot.pitch) ? snapshot.pitch * RAD_TO_DEG : null;
@@ -261,6 +294,27 @@ export default function MapViewer({ active = true, quality = 'high', automation 
               </button>
             ))}
           </div>
+        </section>
+
+        <section className="mapv-section mapv-edit-section">
+          <div className="mapv-section-label">
+            EDITOR <span>{ready ? 'ONLINE' : 'WAIT'}</span>
+          </div>
+          <button
+            type="button"
+            className="mapv-btn mapv-btn--edit"
+            onClick={enterEditor}
+            disabled={!onEdit || !ready || busy}
+            data-testid="enter-map-editor"
+            title="Open the v1 map editor: place / move / delete world props, then SAVE placements.json"
+          >
+            <span className="mapv-edit-icon" aria-hidden="true">✦</span>
+            <span className="mapv-edit-label">
+              EDIT LAYOUT
+              <span className="mapv-edit-cn">编辑布置</span>
+            </span>
+          </button>
+          <div className="mapv-edit-hint">Edits are memory-only until SAVE. 保存后写回 placements.json。</div>
         </section>
 
         <section className="mapv-section">

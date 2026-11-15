@@ -112,6 +112,7 @@ const REQUIRED_FILES = [
   ['index.html', 500],
   ['styles.css', 500],
   ['src/world/index.js', 500],
+  ['src/world/placements.js', 1000],
   ['src/world/data/index.js', 500],
   ['src/world/data/schema.js', 500],
   ['src/world/data/collision.js', 500],
@@ -145,15 +146,22 @@ const REQUIRED_FILES = [
   ['src/models/weapons/shotgun.js', 1000],
   // Dev tools: standalone Vite + React app that imports the game builders.
   ['dev_tools/README.md', 500],
+  ['dev_tools/MAP_EDITOR_SPEC.md', 1000],
   ['dev_tools/server/README.md', 200],
+  ['dev_tools/server/index.mjs', 1000],
   ['dev_tools/ui/index.html', 300],
   ['dev_tools/ui/vite.config.mjs', 500],
   ['dev_tools/ui/src/App.jsx', 500],
   ['dev_tools/ui/src/app.css', 500],
+  ['dev_tools/ui/src/api/editor-client.js', 300],
   ['dev_tools/ui/src/stage/model-stage.js', 1000],
   ['dev_tools/ui/src/stage/map-stage.js', 1000],
+  ['dev_tools/ui/src/stage/map-editor-stage.js', 1000],
   ['dev_tools/ui/src/components/ModelViewer.jsx', 1000],
   ['dev_tools/ui/src/components/MapViewer.jsx', 1000],
+  ['dev_tools/ui/src/components/MapEditor.jsx', 1000],
+  ['dev_tools/ui/src/components/MapEditor.css', 1000],
+  ['scripts/map-editor-api-test.mjs', 1000],
 ];
 for (const [file, minSize] of REQUIRED_FILES) {
   const info = await stat(file).catch(() => null);

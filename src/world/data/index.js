@@ -5,7 +5,7 @@
  * authoritative level data (formerly the hard-coded `buildWorldData()` return value):
  *
  *   { id, name, subtitle, description, format,
- *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings,
+ *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
  *     layout, terrain, environment, dressing }
  *
  * Output is plain structured-cloneable data (no functions, no three.js objects), so it
@@ -21,6 +21,7 @@ import { shoreProfile } from '../island-shore.js';
 import {
   MAP_FORMAT,
   MAP_FORMATS,
+  PLACEMENT_LIMITS,
   check,
   deepClone,
   findImpureData,
@@ -157,6 +158,28 @@ export function validateMapData(data) {
   });
   const warnings = requireArray(errors, data.warnings, 'data.warnings');
   warnings.forEach((entry, i) => check(errors, typeof entry === 'string', `data.warnings[${i}]: expected a string`));
+
+  // ---------------------------------------------------------------- placements
+  // Editor-placed world props (`placements.json`): one model instance per entry.
+  // Model ids are NOT resolved here — the data layer cannot import the model catalog in
+  // Node; the editor UI / server validate ids against `getPlaceableModels()`.
+  const placements = requireArray(errors, data.placements, 'data.placements');
+  placements.forEach((entry, i) => {
+    const path = `data.placements[${i}]`;
+    if (!isPlainObject(entry)) {
+      errors.push(`${path}: expected an object`);
+      return;
+    }
+    check(errors, typeof entry.model === 'string' && entry.model.length > 0, `${path}.model: expected a non-empty string`);
+    requireNumbers(errors, entry, path, ['x', 'y', 'z', 'ry', 's']);
+    if (isFiniteNumber(entry.s)) {
+      check(
+        errors,
+        entry.s >= PLACEMENT_LIMITS.minScale && entry.s <= PLACEMENT_LIMITS.maxScale,
+        `${path}.s: expected a number in [${PLACEMENT_LIMITS.minScale}, ${PLACEMENT_LIMITS.maxScale}]`,
+      );
+    }
+  });
 
   // --------------------------------------------------------------------- layout
   if (data.style === 'island') {

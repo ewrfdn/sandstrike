@@ -110,6 +110,57 @@ export function readArray(source, key, fallback = []) {
   return Array.isArray(value) ? value.slice() : fallback.slice();
 }
 
+// ------------------------------------------------------------------- placements
+
+/**
+ * Editor-placed model defaults (`placements.json` part, MAP_EDITOR_SPEC §2).
+ * Kept in the pure data layer so `loadMap()` can normalise placements in Node;
+ * `src/world/placements.js` re-exports them for the editor UI / game runtime.
+ */
+export const PLACEMENT_DEFAULTS = Object.freeze({ y: 0, ry: 0, s: 1 });
+
+/** Legal placement ranges: world coordinates in `[-500, 500]` m, uniform scale `[0.05, 10]`. */
+export const PLACEMENT_LIMITS = Object.freeze({ min: -500, max: 500, minScale: 0.05, maxScale: 10 });
+
+/** The only fields a placement entry may carry (server validates the same set). */
+export const PLACEMENT_KEYS = Object.freeze(['model', 'x', 'y', 'z', 'ry', 's']);
+
+/**
+ * Normalise one raw placement entry to `{ model, x, y, z, ry, s }`.
+ *
+ * Deliberately forgiving: missing optional fields get their documented defaults and
+ * malformed values are preserved as-is, so `validateMapData()` can report every problem
+ * at once (the runtime skips invalid entries instead of corrupting the whole map).
+ *
+ * @param {unknown} raw
+ * @returns {{ model: unknown, x: unknown, y: unknown, z: unknown, ry: unknown, s: unknown }}
+ */
+export function normalizePlacement(raw) {
+  const item = isPlainObject(raw) ? raw : {};
+  return {
+    model: item.model,
+    x: item.x,
+    y: item.y === undefined ? PLACEMENT_DEFAULTS.y : item.y,
+    z: item.z,
+    ry: item.ry === undefined ? PLACEMENT_DEFAULTS.ry : item.ry,
+    s: item.s === undefined ? PLACEMENT_DEFAULTS.s : item.s,
+  };
+}
+
+/**
+ * Normalise a whole `placements` part (`{ version, placements: [...] }`, or a bare array
+ * for tolerance) into `Array<{model,x,y,z,ry,s}>`. Missing/!array parts become `[]`.
+ *
+ * @param {unknown} raw
+ * @returns {Array<{model: unknown, x: unknown, y: unknown, z: unknown, ry: unknown, s: unknown}>}
+ */
+export function normalizePlacements(raw) {
+  let list = [];
+  if (Array.isArray(raw)) list = raw;
+  else if (isPlainObject(raw) && Array.isArray(raw.placements)) list = raw.placements;
+  return list.map((entry) => normalizePlacement(entry));
+}
+
 // ------------------------------------------------------------ defaults merging
 
 /**

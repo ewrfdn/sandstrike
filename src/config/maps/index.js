@@ -3,8 +3,8 @@
  *
  * One map = one folder under `src/config/maps/<id>/` containing a manifest (`map.json`)
  * plus composable JSON parts (terrain / environment / architecture / props / dressing /
- * spawns). This file statically imports every part so the game ships without a network
- * fetch, and exposes a registry keyed by map id.
+ * spawns / placements). This file statically imports every part so the game ships without
+ * a network fetch, and exposes a registry keyed by map id.
  *
  * Loaded by `src/world/data/index.js`:
  *   loadMap(id)     -> normalised ctx.data (dispatches on manifest.format)
@@ -28,6 +28,7 @@ import outpostArchitecture from './outpost-07/architecture.json' with { type: 'j
 import outpostProps from './outpost-07/props.json' with { type: 'json' };
 import outpostDressing from './outpost-07/dressing.json' with { type: 'json' };
 import outpostSpawns from './outpost-07/spawns.json' with { type: 'json' };
+import outpostPlacements from './outpost-07/placements.json' with { type: 'json' };
 
 import testRangeMap from './test-range/map.json' with { type: 'json' };
 import testRangeTerrain from './test-range/terrain.json' with { type: 'json' };
@@ -36,6 +37,7 @@ import testRangeArchitecture from './test-range/architecture.json' with { type: 
 import testRangeProps from './test-range/props.json' with { type: 'json' };
 import testRangeDressing from './test-range/dressing.json' with { type: 'json' };
 import testRangeSpawns from './test-range/spawns.json' with { type: 'json' };
+import testRangePlacements from './test-range/placements.json' with { type: 'json' };
 
 // Tropical island map (`sandstrike/map@2`) — see ISLAND_MAP_SPEC.md.
 import islandMap from './island-01/map.json' with { type: 'json' };
@@ -45,6 +47,7 @@ import islandArchitecture from './island-01/architecture.json' with { type: 'jso
 import islandProps from './island-01/props.json' with { type: 'json' };
 import islandDressing from './island-01/dressing.json' with { type: 'json' };
 import islandSpawns from './island-01/spawns.json' with { type: 'json' };
+import islandPlacements from './island-01/placements.json' with { type: 'json' };
 
 /**
  * @typedef {object} MapSource
@@ -63,6 +66,7 @@ export const MAP_SOURCES = Object.freeze({
       props: outpostProps,
       dressing: outpostDressing,
       spawns: outpostSpawns,
+      placements: outpostPlacements,
     }),
   }),
   // Second map: demonstrates that one folder = one playable level. It reuses the same
@@ -76,6 +80,7 @@ export const MAP_SOURCES = Object.freeze({
       props: testRangeProps,
       dressing: testRangeDressing,
       spawns: testRangeSpawns,
+      placements: testRangePlacements,
     }),
   }),
   // Tropical island campaign map: closed atoll, jungle + thatch village + ruins.
@@ -88,6 +93,7 @@ export const MAP_SOURCES = Object.freeze({
       props: islandProps,
       dressing: islandDressing,
       spawns: islandSpawns,
+      placements: islandPlacements,
     }),
   }),
 });

@@ -17,13 +17,13 @@
  * Output shape (consumed by src/world/index.js + the model builders):
  *
  *   { id, name, subtitle, description, format, style: 'island',
- *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings,
+ *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
  *     layout: { island: {...}, crates, barrels, lowWalls, stalls, hero: { campfire } },
  *     terrain, environment, dressing }
  *
  * Pure data module: no `three`, no DOM — importable from Node for map checks.
  */
-import { deepClone, withDefaults } from '../schema.js';
+import { deepClone, normalizePlacements, withDefaults } from '../schema.js';
 import {
   DRESSING_DEFAULTS,
   ENVIRONMENT_DEFAULTS,
@@ -483,6 +483,9 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
   const terrain = withDefaults(terrainPart, ISLAND_TERRAIN_DEFAULTS);
   const environment = withDefaults(parts.environment ?? {}, ENVIRONMENT_DEFAULTS);
   const dressing = withDefaults(parts.dressing ?? {}, DRESSING_DEFAULTS);
+  // Editor-placed world props (visual-only in v1, no collision). Unknown model ids are a
+  // runtime concern (unknown ids are skipped with a warning); see formats/v1.js.
+  const placements = normalizePlacements(parts.placements);
 
   // ------------------------------------------------------------- placements
   const island = {};
@@ -567,6 +570,7 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
     mapBounds,
     landmarks,
     warnings,
+    placements,
     layout,
     terrain,
     environment,

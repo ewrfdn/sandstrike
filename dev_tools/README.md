@@ -4,35 +4,43 @@
 
 ```
 dev_tools/
-  README.md          ← 本文件
-  ui/                ← Vite + React 查看器（模型查看 / 地图查看）
+  README.md            ← 本文件
+  MAP_EDITOR_SPEC.md   ← v1 地图编辑器设计/契约（数据 + server + UI）
+  ui/                  ← Vite + React 应用（模型查看 / 地图查看 / 地图编辑）
     index.html
-    vite.config.mjs
+    vite.config.mjs    ← three/addons alias + 挂载 /api/editor 中间件
     src/
-      main.jsx       ← React 入口
-      App.jsx        ← 应用外壳：顶部标签 + 两个 viewer
-      app.css        ← 共享设计 token / 布局
+      main.jsx         ← React 入口
+      App.jsx          ← 应用外壳：顶部标签 + 两个 viewer + 编辑器
+      app.css          ← 共享设计 token / 布局
+      api/
+        editor-client.js ← 编辑器 server API 客户端（fetch placements / save）
       components/
         ModelViewer.jsx / .css   ← 模型查看面板（搜索 / 分组 / 列表 / 视角 / 姿态）
-        MapViewer.jsx   / .css   ← 地图查看面板（地图切换 / 自由摄像机 / HUD）
+        MapViewer.jsx   / .css   ← 地图查看面板（地图切换 / 自由摄像机 / HUD / EDIT 入口）
+        MapEditor.jsx   / .css   ← 地图编辑器（模型库 / 选中属性 / 保存）
       stage/
         model-stage.js           ← 隔离模型舞台（framework-free）
         map-stage.js             ← 真实地图 + 自由摄像机（framework-free）
-  server/            ← 预留：未来通过它提供「编辑」能力（当前为空，只有 README）
+        map-editor-stage.js      ← 编辑器舞台（选中 / 拖拽 / 属性 / 保存）
+  server/              ← 本地编辑 server：读写 src/config/maps/<id>/placements.json
 ```
 
 ## 运行
 
 ```bash
 npm install            # 首次：安装 vite / react（已在 devDependencies）
-npm run dev:tools      # Vite 开发服务器 → http://127.0.0.1:5199/
+npm run dev:tools      # Vite 开发服务器 → http://127.0.0.1:5199/（内含 /api/editor）
 ```
 
 - 模型查看：`http://127.0.0.1:5199/`（或 `?tab=models&m=<modelId>` 直达某个模型）
-- 地图查看：`http://127.0.0.1:5199/?tab=map&map=<mapId>`
+- 地图查看：`http://127.0.0.1:5199/?tab=map&map=<mapId>`；点左侧 **EDIT LAYOUT / 编辑布置** 进入地图编辑器
+- 地图编辑：`http://127.0.0.1:5199/?tab=editor&map=<mapId>`
 - 渲染质量：URL 加 `?quality=medium|high|ultra`（默认 high）
 - `npm run build:tools`：静态构建到 `dev_tools/ui/dist/`（gitignored），`npm run preview:tools` 预览。
-- `npm run qa:devtools`：Playwright 冒烟测试（自动起 Vite、打开两个 viewer、校验模型/地图构建 + 摄像机可移动）。
+- `npm run qa:devtools`：Playwright 冒烟测试（自动起 Vite、校验两个 viewer + 地图编辑器；编辑器的 SAVE 写入 `.scratch/` 沙箱，不动真实源码）。
+- `npm run qa:editor-api`：纯 Node 的编辑 server API 测试（路由 / 校验 / 原子写 / 路径穿越）。
+- `npm run editor:server`：单独启动编辑 server（`:5280`；平时不需要，Vite 已内置同源挂载）。
 
 ### 模型查看 MODEL VIEWER
 
@@ -53,12 +61,23 @@ npm run dev:tools      # Vite 开发服务器 → http://127.0.0.1:5199/
 - HUD：地图名 / 风格、坐标 / 朝向 / FPS / draw calls / 三角形 / 速度；地图构建时显示进度。
 - 自动化：`?automation=1&tab=map&map=<id>` 全屏只有画布，并暴露 `window.__mapStage`。
 
+### 地图编辑 MAP EDITOR（v1：布置模型）
+
+从 MAP VIEWER 点 **EDIT LAYOUT / 编辑布置** 进入（或 `?tab=editor&map=<mapId>` 直达）。v1 只做「模型布置」：
+
+- **左栏**：可放置模型库（搜索 / 分组；点模型 = 放到相机注视的地面点并选中）+ 已放置对象列表。
+- **中栏**：真实地图 + 可自由移动的观察摄像机；左键点选模型、按住已选模型拖动改位置（空白处拖动 = 转视角）；`Delete` 删除、`[`/`]` 旋转 15°、`G` 落地、`Esc` 取消选中、`Ctrl+S` 保存。
+- **右栏**：选中对象属性：模型（只读）、X/Y/Z、YAW、SCALE、GROUND SNAP、DUPLICATE、DELETE。
+- **内存优先**：所有修改只在浏览器内存中，`SAVE` 才通过本地 server 写回 `src/config/maps/<id>/placements.json`；`REVERT` 丢弃未保存修改；离开编辑器时有未保存修改会提示。
+- **数据文件**：每张地图新增一个 `placements.json` 部件（`{ version, placements:[{model,x,y,z,ry,s}] }`），游戏运行时由 `src/world/placements.js` 实例化，因此保存后的布置在正常地图查看/游戏里都能看到。v1 的放置物暂时没有碰撞体。
+- 设计/接口细节见 [`MAP_EDITOR_SPEC.md`](MAP_EDITOR_SPEC.md)。
+
 ## 架构约定
 
 - **stage 与 UI 分离**：`stage/*.js` 是纯 Three.js 模块（可被 Node 之外的浏览器脚本 / 未来 server 端复用），React 组件只负责状态、面板与 HUD。游戏源码里的模型/世界构建函数直接 import，不复制一份。
 - **复用 vendored Three.js**：`vite.config.mjs` 把 `three` / `three/addons/*` alias 到仓库的 `vendor/three/`，与游戏 `index.html` 的 importmap 指向同一份文件。
 - **不在游戏里挂链接**：开发工具通过 `npm run dev:tools` 单独启动，游戏 `?dev` 模式不再生成查看器入口。
-- **server 预留**：未来「在地图里编辑 / 保存」的能力放在 `dev_tools/server/`，UI 通过它的 HTTP API 读写地图数据；当前该目录只有设计说明，没有运行代码。
+- **编辑 server 同源挂载**：`dev_tools/server/index.mjs` 实现 `GET/PUT /api/editor/...`，由 Vite 插件在开发/预览时挂到同一端口（无 CORS）；也可 `node dev_tools/server/index.mjs` 独立跑。它只写 `src/config/maps/<id>/placements.json`，默认只监听 127.0.0.1，写盘用「临时文件 + rename」原子替换，并做 map id 白名单 + 路径穿越防护。`MAP_EDITOR_MAPS_ROOT` 可把写盘根指向沙箱（QA 用）。
 
 ## 新增一个 viewer
 

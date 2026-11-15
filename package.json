@@ -19,7 +19,9 @@
     "qa:boss": "node scripts/boss-probe.mjs",
     "qa:boss-balance": "node scripts/boss-balance-probe.mjs",
     "qa:standalone": "node scripts/verify-standalone.mjs",
-    "qa:devtools": "node scripts/dev-tools-smoke.mjs"
+    "qa:devtools": "node scripts/dev-tools-smoke.mjs",
+    "qa:editor-api": "node scripts/map-editor-api-test.mjs",
+    "editor:server": "node dev_tools/server/index.mjs"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^5.2.0",

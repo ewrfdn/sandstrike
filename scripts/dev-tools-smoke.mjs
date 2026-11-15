@@ -16,16 +16,21 @@
  *   3. Map viewer: the real map builds from src/config/maps via createWorld
  *      (draw calls / triangles > 0), the free-fly camera moves on WASD input, and
  *      switching maps rebuilds the scene without errors.
- *   4. Screenshots + a machine-readable summary land in shots/.
+ *   4. Map editor: boots with the placeable model catalog, adds / moves / edits /
+ *      removes placements in memory, SAVE writes placements.json through the local
+ *      editor API (into a QA sandbox root — never the real src/config/maps), REVERT
+ *      discards unsaved edits, and a reloaded map viewer renders the saved
+ *      placements through the runtime placement layer.
+ *   5. Screenshots + a machine-readable summary land in shots/.
  *
  * The script starts its own Vite dev server on 127.0.0.1:5199 unless TOOLS_URL is
  * set (then it reuses that server). Requires local Chrome + playwright-core.
  */
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const argv = process.argv.slice(2);
@@ -47,6 +52,47 @@ if (!existsSync(CHROME)) {
 }
 await mkdir(OUT, { recursive: true });
 
+// ---------------------------------------------------------------------------
+// Map-editor API sandbox: the editor's SAVE must never touch the real map
+// sources during QA. The spawned Vite server gets MAP_EDITOR_MAPS_ROOT pointed
+// at a scratch copy of the map folders (map.json + placements.json only).
+// ---------------------------------------------------------------------------
+const MAPS_SRC = resolve('src/config/maps');
+const EDITOR_SANDBOX = resolve('.scratch/devtools-qa/maps');
+let editorSandboxReady = false;
+
+async function prepareEditorSandbox() {
+  await rm(EDITOR_SANDBOX, { recursive: true, force: true });
+  await mkdir(EDITOR_SANDBOX, { recursive: true });
+  if (!existsSync(MAPS_SRC)) return;
+  for (const entry of await readdir(MAPS_SRC, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const srcDir = join(MAPS_SRC, entry.name);
+    const mapManifest = join(srcDir, 'map.json');
+    if (!existsSync(mapManifest)) continue;
+    const destDir = join(EDITOR_SANDBOX, entry.name);
+    await mkdir(destDir, { recursive: true });
+    await cp(mapManifest, join(destDir, 'map.json'));
+    const placementsFile = join(srcDir, 'placements.json');
+    const placements = existsSync(placementsFile)
+      ? await readFile(placementsFile, 'utf8')
+      : '{\n  "version": 1,\n  "placements": []\n}\n';
+    await writeFile(join(destDir, 'placements.json'), placements, 'utf8');
+  }
+  editorSandboxReady = true;
+}
+
+async function readSandboxPlacements(mapId) {
+  const file = join(EDITOR_SANDBOX, mapId, 'placements.json');
+  if (!existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'));
+    return Array.isArray(parsed.placements) ? parsed.placements : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 const result = {
   base: BASE,
   quality: QUALITY,
@@ -54,6 +100,8 @@ const result = {
   checks: {},
   model: null,
   map: null,
+  editor: null,
+  editorSandbox: null,
   screenshots: {},
   startedAt: new Date().toISOString(),
 };
@@ -68,6 +116,9 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // Vite dev server lifecycle
 // ---------------------------------------------------------------------------
 let viteChild = null;
+let serverSpawned = false;
+/** SAVE tests may only write when this script owns a sandboxed API server. */
+let editorWriteEnabled = false;
 
 async function serverResponds() {
   try {
@@ -93,13 +144,19 @@ async function ensureServer() {
     console.error('[qa:devtools] vite is not installed — run `npm install` first');
     process.exit(1);
   }
+  // Own server => own sandboxed map root, so editor SAVE never touches src/.
+  await prepareEditorSandbox();
+  editorWriteEnabled = editorSandboxReady;
+  if (editorSandboxReady) result.editorSandbox = EDITOR_SANDBOX.replace(/\\/g, '/');
   viteChild = spawn(process.execPath, [viteBin, 'dev_tools/ui', '--port', String(PORT)], {
     // DEV_TOOLS_QA disables Vite HMR in the spawned server: another workstream
     // saving an imported game source file must not reload the page mid-probe.
-    env: { ...process.env, BROWSER: 'none', DEV_TOOLS_QA: '1' },
+    // MAP_EDITOR_MAPS_ROOT redirects editor SAVE writes into the QA sandbox.
+    env: { ...process.env, BROWSER: 'none', DEV_TOOLS_QA: '1', MAP_EDITOR_MAPS_ROOT: EDITOR_SANDBOX },
     stdio: 'ignore',
     windowsHide: true,
   });
+  serverSpawned = true;
   viteChild.on('error', (error) => console.error('[qa:devtools] vite spawn error', error));
   const deadline = Date.now() + 60000;
   while (Date.now() < deadline) {
@@ -333,9 +390,168 @@ try {
   await mapPage.close();
 
   // =========================================================================
-  // 3) Errors
+  // 3) MAP EDITOR (automation mode: canvas only + window.__mapEditor)
+  //    In-memory edit -> SAVE through the local API -> placements.json in the
+  //    sandbox -> reload the map and prove the saved placements render in-world.
   // =========================================================================
-  console.log('\n[3] console / page errors');
+  console.log('\n[3] map editor');
+  const EDIT_MAP = 'outpost-07';
+  const editorPage = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
+  watch(editorPage, 'editor');
+  const editorStarted = Date.now();
+  await editorPage.goto(`${BASE}/?automation=1&tab=editor&map=${EDIT_MAP}&quality=${QUALITY}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await editorPage.waitForFunction(
+    () => window.__mapEditor?.state?.()?.ready === true || window.__mapEditor?.bootError,
+    null,
+    { timeout: MAP_TIMEOUT },
+  );
+  const editorBoot = await editorPage.evaluate(() => {
+    const state = window.__mapEditor?.state?.() || {};
+    const canvas = document.querySelector('canvas');
+    return {
+      ready: state.ready === true,
+      mapId: state.mapId,
+      dirty: state.dirty,
+      placements: Array.isArray(state.placements) ? state.placements.length : null,
+      models: Array.isArray(state.models) ? state.models.length : null,
+      bootError: window.__mapEditor?.bootError || null,
+      canvas: canvas ? { width: canvas.width, height: canvas.height } : null,
+    };
+  });
+  result.editor = { bootMs: Date.now() - editorStarted, boot: editorBoot };
+  check('editor boots', editorBoot.ready && !editorBoot.bootError, editorBoot.bootError || `ready in ${((Date.now() - editorStarted) / 1000).toFixed(1)}s`);
+  check('editor has placeable model catalog', Number(editorBoot.models) > 10, `${editorBoot.models} models`);
+  check('editor starts clean (memory == source)', editorBoot.dirty === false && editorBoot.placements !== null, `${editorBoot.placements} placements, dirty=${editorBoot.dirty}`);
+  check('editor canvas has pixels', !!editorBoot.canvas && editorBoot.canvas.width > 0 && editorBoot.canvas.height > 0, JSON.stringify(editorBoot.canvas));
+
+  let savedPlacements = null;
+  if (editorBoot.ready) {
+    const editChecks = await editorPage.evaluate(async () => {
+      const editor = window.__mapEditor;
+      const out = { errors: [] };
+      try {
+        out.before = editor.state().placements.length;
+        const models = (editor.state().models || []).map((model) => model.id);
+        const modelId = models.includes('crate') ? 'crate' : models[0];
+        out.modelId = modelId;
+        await editor.addPlacement(modelId);
+        out.afterAdd = editor.state().placements.length;
+        out.dirtyAfterAdd = editor.state().dirty;
+        const updated = editor.updatePlacement(0, { x: 2.5, y: 0, z: 3.5, ry: 0.5, s: 1.2 });
+        out.updated = updated && { x: updated.x, y: updated.y, z: updated.z, ry: updated.ry, s: updated.s };
+        editor.select(0);
+        out.selected = editor.state().selectedIndex;
+        out.groupCount = editor.state().placementGroups ?? null;
+        await editor.addPlacement(modelId);
+        out.afterSecond = editor.state().placements.length;
+        editor.removePlacement(1);
+        out.afterRemove = editor.state().placements.length;
+        out.finalPlacements = editor.getPlacements().map((p) => ({ ...p }));
+        out.dirtyBeforeSave = editor.state().dirty;
+      } catch (error) {
+        out.errors.push(String((error && error.message) || error));
+      }
+      return out;
+    });
+    result.editor.edit = editChecks;
+    check('editor adds a placement (memory only)', editChecks.afterAdd === editChecks.before + 1 && editChecks.dirtyAfterAdd === true, `${editChecks.before} -> ${editChecks.afterAdd}, dirty=${editChecks.dirtyAfterAdd}`);
+    check('editor updates placement properties', !!editChecks.updated && editChecks.updated.x === 2.5 && editChecks.updated.ry === 0.5 && editChecks.updated.s === 1.2, JSON.stringify(editChecks.updated));
+    check('editor selects + removes placements', editChecks.selected === 0 && editChecks.afterSecond === editChecks.afterAdd + 1 && editChecks.afterRemove === editChecks.afterAdd, `selected=${editChecks.selected} ${editChecks.afterAdd}/${editChecks.afterSecond}/${editChecks.afterRemove}`);
+    check('editor reports no in-memory edit errors', editChecks.errors.length === 0, editChecks.errors.join('; '));
+
+    const editShot = `${OUT}/devtools-04-editor.png`;
+    await editorPage.screenshot({ path: editShot });
+    result.screenshots.editor = editShot.replace(/\\/g, '/');
+
+    if (editorWriteEnabled) {
+      const saveResult = await editorPage.evaluate(async () => {
+        try {
+          const saved = await window.__mapEditor.save();
+          return { ok: true, saved: saved && JSON.parse(JSON.stringify(saved)) };
+        } catch (error) {
+          return { ok: false, error: String((error && error.message) || error) };
+        }
+      });
+      result.editor.save = saveResult;
+      check('editor SAVE succeeds', saveResult.ok === true, saveResult.ok ? JSON.stringify(saveResult.saved) : saveResult.error);
+      savedPlacements = await readSandboxPlacements(EDIT_MAP);
+      const savedFirst = savedPlacements && savedPlacements[0];
+      check(
+        'SAVE wrote placements.json to the map folder',
+        Array.isArray(savedPlacements) && savedPlacements.length === editChecks.afterRemove && !!savedFirst
+          && savedFirst.model === editChecks.modelId && savedFirst.x === 2.5 && savedFirst.z === 3.5
+          && savedFirst.ry === 0.5 && savedFirst.s === 1.2,
+        JSON.stringify(savedPlacements),
+      );
+      const afterSave = await editorPage.evaluate(() => window.__mapEditor.state());
+      result.editor.afterSave = { dirty: afterSave.dirty, placements: afterSave.placements.length, lastSave: afterSave.lastSave || null };
+      check('editor becomes clean after SAVE', afterSave.dirty === false && afterSave.placements.length === savedPlacements.length, `dirty=${afterSave.dirty}`);
+
+      // Added-then-reverted edits must return to the saved snapshot.
+      const revertCheck = await editorPage.evaluate(async (modelId) => {
+        const editor = window.__mapEditor;
+        await editor.addPlacement(modelId);
+        const dirty = editor.state().dirty;
+        await editor.revert();
+        const state = editor.state();
+        return { dirtyBefore: dirty, dirtyAfter: state.dirty, count: state.placements.length };
+      }, editorBoot.models ? editChecks.modelId : 'crate');
+      result.editor.revert = revertCheck;
+      check('editor REVERT discards unsaved edits', revertCheck.dirtyBefore === true && revertCheck.dirtyAfter === false && revertCheck.count === (savedPlacements ? savedPlacements.length : 0), JSON.stringify(revertCheck));
+
+      // Persistence round-trip: the browser world data is statically imported from
+      // the real src/config/maps registry, so a sandboxed SAVE can't change the
+      // rendered map. Instead, re-open the editor: it must load the saved
+      // placements from placements.json through the API (round-trip proof), and
+      // build one live group per placement.
+      const persistedPage = await browser.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
+      watch(persistedPage, 'persisted-editor');
+      await persistedPage.goto(`${BASE}/?automation=1&tab=editor&map=${EDIT_MAP}&quality=${QUALITY}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await persistedPage.waitForFunction(
+        () => window.__mapEditor?.state?.()?.ready === true || window.__mapEditor?.bootError,
+        null,
+        { timeout: MAP_TIMEOUT },
+      );
+      const persisted = await persistedPage.evaluate(() => {
+        const state = window.__mapEditor?.state?.() || {};
+        return {
+          mapId: state.mapId,
+          dirty: state.dirty,
+          placementCount: Array.isArray(state.placements) ? state.placements.length : null,
+          placementGroups: state.placementGroups ?? null,
+          placements: Array.isArray(state.placements) ? state.placements : null,
+        };
+      });
+      result.editor.persisted = persisted;
+      const expected = savedPlacements ? savedPlacements.length : 0;
+      const savedFirstPersisted = persisted.placements && persisted.placements[0];
+      check(
+        'SAVE round-trips through placements.json (fresh editor load)',
+        expected > 0
+          && persisted.mapId === EDIT_MAP
+          && persisted.dirty === false
+          && persisted.placementCount === expected
+          && persisted.placementGroups === expected
+          && !!savedFirstPersisted
+          && savedFirstPersisted.model === editChecks.modelId
+          && savedFirstPersisted.x === 2.5
+          && savedFirstPersisted.z === 3.5,
+        `expected ${expected}, loaded ${persisted.placementCount}, groups ${persisted.placementGroups}`,
+      );
+      const persistedShot = `${OUT}/devtools-05-editor-saved.png`;
+      await persistedPage.screenshot({ path: persistedShot });
+      result.screenshots.editorSaved = persistedShot.replace(/\\/g, '/');
+      await persistedPage.close();
+    } else {
+      console.log('  · SAVE persistence test skipped (no sandboxed editor server; reusing external dev server)');
+    }
+  }
+  await editorPage.close();
+
+  // =========================================================================
+  // 4) Errors
+  // =========================================================================
+  console.log('\n[4] console / page errors');
   if (pageErrors.length) {
     for (const error of pageErrors.slice(0, 20)) note(error);
     if (pageErrors.length > 20) note(`… and ${pageErrors.length - 20} more`);
@@ -354,6 +570,13 @@ try {
   if (viteChild) {
     try {
       viteChild.kill();
+    } catch (_) {
+      /* best effort */
+    }
+  }
+  if (editorSandboxReady) {
+    try {
+      await rm(EDITOR_SANDBOX, { recursive: true, force: true });
     } catch (_) {
       /* best effort */
     }

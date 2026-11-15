@@ -191,6 +191,7 @@ src/
         props.json            # 道具 / 英雄道具布局 + 道具碰撞附加
         dressing.json         # 站点级贴花 / 海报 / 灯笼 / 点光 / 横幅清单
         spawns.json           # 敌人生成候选点 / 地标 / 出生点解析参数
+        placements.json       # 地图编辑器布置（visual-only，不带碰撞；由 dev tools 写回）
       test-range/             # 地图 2：TRAINING RANGE（44×44m 训练靶场，格式示例/模板）
       island-01/              # 地图 3：ATOLL 09（碧潮环礁，format sandstrike/map@2）
         map.json              # 清单：format / id / name / bounds(±70) / playerSpawn / parts
@@ -200,8 +201,10 @@ src/
         props.json            # 植被 + 复用道具摆放（实体植被树干有碰撞，灌木/蕨/草/藤可穿过）
         dressing.json         # 氛围覆盖（pollen/mist/birds 数量）
         spawns.json           # 玩家出生 / 22 个敌人候选 / 9 个地标 / 解析参数
+        placements.json       # 地图编辑器布置（visual-only，不带碰撞；由 dev tools 写回）
   world/                      # 世界构建代码（布局/地形/环境数值来自 JSON）
     index.js                  # createWorld()：加载地图 → 按 style 走前哨或海岛构建链
+    placements.js             # 地图编辑器放置物：buildPlacements / buildPlacementGroup（视觉，无碰撞）
     island-terrain.js         # 海岛地面：草地/沙滩/海底/环礁岩脊（视觉与碰撞同源）
     island-water.js           # 海面 shader + 岸边白浪
     island-ambience.js        # 花粉浮尘 / 低空薄雾 / 海鸟
@@ -213,10 +216,11 @@ src/
 
 - **换地图**：`?map=<id>`，例如 <http://127.0.0.1:8080/?map=outpost-07>、<http://127.0.0.1:8080/?map=island-01>；未知 id 会 `console.warn` 并回落到默认地图。默认地图是 `outpost-07`（`src/config/maps/index.js` 的 `DEFAULT_MAP_ID`）。**直接进某个关卡**用 `?stage=<id>`（自动切到该关卡的地图），例如 <http://127.0.0.1:8080/?dev=1&stage=island-01>。
 - **加一张地图**：复制 `src/config/maps/outpost-07/` 为 `<new-id>/` → 改 `map.json`（`id` 必须等于文件夹名）和各 JSON 部件 → 在 `src/config/maps/index.js` 里静态 import 并在 `MAP_SOURCES` 注册一行。字段含义、派生规则（如木箱/油桶碰撞尺寸）与格式约定见 **`src/config/maps/README.md`**。
+- **编辑器布置**：每张图的 `placements.json`（`{ version:1, placements:[{model,x,y,z,ry,s}] }`）由 dev tools 的**地图编辑器**可视化摆放并写回（见 **DEV TOOLS**）；游戏 / 地图查看器读取后由 `src/world/placements.js` 实例化。v1 放置物只有视觉、不带碰撞，且编辑器只管理这个文件，不改 `props.json` / `architecture.json` 里的 authored 布置。
 - **格式与扩展**：`sandstrike/map@1`（沙漠前哨，`src/world/data/formats/v1.js`）与 `sandstrike/map@2`（热带海岛，`src/world/data/formats/v2.js`）。数据层按 `format` 分派适配器；map@2 的岛屿地图只写"摆放"，碰撞盒按 `ISLAND_MAP_SPEC.md §3` 的 footprint 表自动派生（含结构/复用掩体/**实体植被树干**碰撞与 r=52 的环礁岩脊边界环）。新增格式只需加一个适配器 + 在 `ADAPTERS` 注册。
 - **校验**：
   - `node scripts/world-verify.mjs --tag=<name>` 抓取世界数据 + 固定相机截图（`?dev=1`、raw render），`--compare=<a>,<b>` 对两份抓取做数据逐元素比较与截图像素差比较；输出在 `.scratch/maps-refactor/verify/<tag>/`（gitignored）。
-  - `npm run check:maps` 校验所有地图 JSON（格式 / id / parts / 碰撞体 / 出生点 / 注册表完整性），并回归 island 植被碰撞边界（实体植被必须有树干碰撞盒、软植被必须无碰撞盒、盒宽不得失控）；
+  - `npm run check:maps` 校验所有地图 JSON（格式 / id / parts（含 `placements`）/ 碰撞体 / 出生点 / 注册表完整性），并回归 island 植被碰撞边界（实体植被必须有树干碰撞盒、软植被必须无碰撞盒、盒宽不得失控）；
   - `node scripts/check.mjs` 做静态语法/引用检查，并校验 `src/config/` 的配置契约（难度 / 波次 / 关卡 / 武器）与 `src/save.js` 的纯 Node 存档往返 / 容错。
 - **等价性**：本次拆分用固定相机 + 数据指纹验证——`collisionBoxes` / 出生点 / 地标 / `layout` 逐元素与拆分前一致，6 张固定视角截图平均像素差 **0.0002% ~ 0.18%**（仅布幔/沙尘动画相位差异）。
 - **已知限制 / Roadmap**：`outpost-07`（map@1）仍有少数"站点级"装饰由模型构建器代码按绝对坐标生成（boundary 的垛口/旗帜、B 隧道顶棚/灯/牌、pipeline、looseProps、siteBanners）；新地图把门楼/柱廊/方尖碑对齐到这些坐标即可规避（`test-range` 的做法）。**`sandstrike/map@2` 已落地**：热带岛屿地图 `island-01` 用独立的岛图构建链（地形/海水/氛围/25 个岛图模型），不再依赖前哨代码里的硬编码坐标；前哨的老装饰数据化留待后续把 map@1 也升级。细节见 `src/config/maps/README.md` 与 `ISLAND_MAP_SPEC.md`。
@@ -323,7 +327,8 @@ node scripts/gamepad-probe.mjs     # 手柄黑盒验证（注入虚拟手柄：�
 node scripts/gpu-band-check.mjs    # 真实 GPU 上的黑块回归（需硬件加速）
 node scripts/world-verify.mjs      # 世界数据 + 固定相机截图；--compare=a,b 做像素/数据等价对比
 node scripts/verify-standalone.mjs # 单文件 HTML 验证（默认 dist/sandstrike.html，file:// 直接打开）
-npm run qa:devtools               # dev tools 冒烟（自动启动 Vite，校验模型 / 地图 viewer 与相机）
+npm run qa:devtools               # dev tools 冒烟（自动启动 Vite；两个 viewer + 地图编辑器，SAVE 走 .scratch 沙箱）
+npm run qa:editor-api             # 地图编辑 server API（Node）：路由 / 校验 / 原子写 / 路径穿越
 $env:GPU='1'; node .scratch/audio/audio-check.mjs  # 环境音床对比（岛图 vs 沙漠：频谱/事件计数/热切换）
 ```
 
@@ -371,31 +376,37 @@ QA 会自动完成：真实点击 **NEW GAME** → 4 档难度面板选 STANDARD
 
 ## DEV TOOLS（开发工具）
 
-调试 / 预览用的查看器已从游戏本体拆出，独立成 `dev_tools/`（与 `src/` 平级）的 **Vite + React** 应用。游戏运行时不再链接或内嵌任何查看器，`?dev=1` 只保留游戏内调试钩子；查看器单独启动。
+调试 / 预览 / 编辑用的工具已从游戏本体拆出，独立成 `dev_tools/`（与 `src/` 平级）的 **Vite + React** 应用。游戏运行时不再链接或内嵌任何查看器，`?dev=1` 只保留游戏内调试钩子；工具单独启动。
 
 ```
 dev_tools/
-  ui/        # Vite + React 查看器应用：MODEL VIEWER + MAP VIEWER 两个标签页
-  server/    # 刻意留空：预留给未来的地图 / 模型编辑 API（当前只有 README 占位）
+  MAP_EDITOR_SPEC.md  # 地图编辑器 v1（布置模型）设计与契约
+  ui/                 # Vite + React 应用：MODEL VIEWER / MAP VIEWER / MAP EDITOR
+  server/             # 本地编辑 server（/api/editor）：只写 src/config/maps/<id>/placements.json
 ```
 
 ```bash
-npm run dev:tools      # 启动查看器 → http://127.0.0.1:5199/
+npm run dev:tools      # 启动查看器 + 编辑 API → http://127.0.0.1:5199/
 npm run build:tools    # 静态产物 → dev_tools/ui/dist/（gitignored）
 npm run preview:tools  # 本地预览 build:tools 的产物
-npm run qa:devtools    # Playwright 冒烟（自动起 Vite、打开两个 viewer、校验模型/地图构建 + 相机可移动）
+npm run qa:devtools    # Playwright 冒烟（自动起 Vite；覆盖两个 viewer + 地图编辑器，SAVE 写入 .scratch/ 沙箱）
+npm run qa:editor-api  # 纯 Node：编辑 server 的路由 / 校验 / 原子写 / 路径穿越
+npm run editor:server  # 单独启动编辑 server（:5280；平时不需要，Vite 已同源挂载 /api/editor）
 ```
 
-URL 参数：`?tab=models|map` 选标签页、`?quality=medium|high|ultra`（默认 high）、`?m=<modelId>` / `?map=<mapId>` 深链接、`?automation=1` 供自动化脚本使用。
+URL 参数：`?tab=models|map` 选查看器标签页、`?tab=editor&map=<id>` 直接进入地图编辑器画面、`?quality=medium|high|ultra`（默认 high）、`?m=<modelId>` / `?map=<mapId>` 深链接、`?automation=1` 供自动化脚本使用。
 
 - **MODEL VIEWER**（默认，`http://127.0.0.1:5199/`）：替代旧的 `models.html?dev` / `stage.html`。左侧按组列出全部模型（杂物 / 主道具 / 植被 / 草村 / 遗迹 / 海岸 / 掉落物 / 建筑 / 布料灯具 / 机器人 / 武器），支持搜索、`1-5` 切视角、`P` 切姿态与自由旋转；`?tab=models&m=<id>` 直达单个模型，加 `&view=front&pose=held` 可固定视角 / 姿态。单模型舞台 API `window.__stage` 保留，自动化脚本走 `?automation=1`。
-- **MAP VIEWER**（`?tab=map`）：用 `src/config/maps/` 的真实地图数据经 `createWorld()` 渲染，可切换地图；自由飞行相机 **WASD** 移动、拖拽鼠标 / 指针环视、**Q/E** 升降、**Shift** 加速、**R** 回到出生点、滚轮调速，状态栏实时显示坐标 / 朝向 / FPS / draw calls / 三角面数。`?tab=map&map=<id>` 指定初始地图。
-- `dev_tools/server/` 目前是空目录，只有设计说明（未来「网页端直接编辑地图 / 模型」的 API 落点，详见 `dev_tools/server/README.md`）；两个查看器都是只读展示。目录与使用细节见 **`dev_tools/README.md`**。
+- **MAP VIEWER**（`?tab=map`）：用 `src/config/maps/` 的真实地图数据经 `createWorld()` 渲染，可切换地图；自由飞行相机 **WASD** 移动、拖拽鼠标 / 指针环视、**Q/E** 升降、**Shift** 加速、**R** 回到出生点、滚轮调速，状态栏实时显示坐标 / 朝向 / FPS / draw calls / 三角面数。`?tab=map&map=<id>` 指定初始地图；地图就绪后点侧边栏 **EDIT LAYOUT / 编辑布置** 进入地图编辑器。
+- **MAP EDITOR（v1：布置模型）**（`?tab=editor&map=<id>`）：用真实地图可视化摆放模型。左栏 = 可放置模型库（搜索 / 分组，点击放到相机注视的地面点并选中）+ 已放置列表；中栏 = 真实地图 + 自由摄像机，左键点选、按住已选模型拖动改位置、空白处拖动转视角；右栏 = 选中对象属性（X/Y/Z、YAW、SCALE、GROUND SNAP、DUPLICATE、DELETE）。快捷键：`Delete` 删除、`[` / `]` 旋转 15°、`G` 落地、`Esc` 取消选中、`Ctrl+S` 保存。自动化：`?automation=1&tab=editor` 只渲染画布并暴露 `window.__mapEditor`。
+- **保存语义（内存优先）**：编辑只在浏览器内存中进行，`SAVE` 才通过本地编辑 server 写回 `src/config/maps/<id>/placements.json`（原子写、只允许这一个文件）；`REVERT` 丢弃未保存修改，带未保存修改离开会提示。每张地图的 `placements.json` 由游戏运行时 `src/world/placements.js` 实例化，因此保存后的布置在正常地图查看 / 游戏里都能看到；**v1 放置物只有视觉、没有碰撞体**。
+- **编辑 server**：`dev_tools/server/index.mjs` 提供 `GET /api/editor/health`、`GET /api/editor/maps`、`GET|PUT /api/editor/maps/:id/placements`，由 Vite 插件同源挂载到 5199（无 CORS）；默认只监听 `127.0.0.1`，做 map id 白名单 + 路径穿越防护，`MAP_EDITOR_MAPS_ROOT` 可把写盘根指向沙箱（QA 用）。
+- 目录与用法见 **`dev_tools/README.md`**；编辑器数据契约 / server / UI 细节见 **`dev_tools/MAP_EDITOR_SPEC.md`** 与 **`src/config/maps/README.md`**。
 
 ## 开发
 
 - 静态服务：`node serve.mjs`
-- 开发工具（模型 / 地图查看器）：`npm run dev:tools`（<http://127.0.0.1:5199>）、`npm run build:tools`、`npm run preview:tools`、`npm run qa:devtools`（详见上节）
+- 开发工具（模型 / 地图查看器 / 地图编辑器）：`npm run dev:tools`（<http://127.0.0.1:5199>）、`npm run build:tools`、`npm run preview:tools`、`npm run qa:devtools`、`npm run qa:editor-api`、`npm run editor:server`（详见上节）
 - 单文件构建：`node scripts/build-standalone.mjs`（等价 `npm run build:html`，产物 `dist/sandstrike.html`）
 - 语法 / 引用 / 配置契约 / 存档冒烟 / 地图 JSON 检查：`node scripts/check.mjs`、`npm run check:maps`
 - 世界数据 / 视觉等价验证：`node scripts/world-verify.mjs --tag=<name>`、`--compare=<a>,<b>`

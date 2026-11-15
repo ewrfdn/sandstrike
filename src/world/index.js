@@ -7,10 +7,10 @@
  * loads the authoritative map data from `src/world/data/` (map-agnostic layer).
  *
  * Public API (see TEAM_SPEC.md):
- *   const world = await createWorld(scene, renderer, { quality, onProgress, mapId });
+ *   const world = await createWorld(scene, renderer, { quality, onProgress, mapId, skipPlacements });
  *   world.collideMeshes, world.collisionBoxes, world.playerSpawn, world.enemySpawns,
- *   world.mapBounds, world.landmarks, world.mapId, world.mapName,
- *   world.update(dt, time), world.dispose()
+ *   world.mapBounds, world.landmarks, world.mapId, world.mapName, world.placementCount,
+ *   world.update(dt, time), world.dispose(), world.debug.ctx
  */
 import { clamp } from '../utils.js';
 import { createTextureLibrary } from '../textures.js';
@@ -37,6 +37,7 @@ import { buildDust, buildSmoke } from './ambience.js';
 import { updateWorld, disposeWorld } from './update.js';
 import { setFoliageWindScale } from './foliage-fx.js';
 import { loadMap, listMaps, DEFAULT_MAP_ID } from './data/index.js';
+import { buildPlacements } from './placements.js';
 
 /** Format identifier of the map JSON parts consumed by the data layer. */
 export const MAP_FORMAT = 'sandstrike/map@1';
@@ -107,9 +108,15 @@ function buildWorldData() {
  * Build the complete outpost.
  * @param {THREE.Scene} scene
  * @param {THREE.WebGLRenderer} renderer
- * @param {{ quality?: 'medium'|'high'|'ultra', onProgress?: (progress:number, label:string)=>void, mapId?: string }} [options]
+ * @param {{
+ *   quality?: 'medium'|'high'|'ultra',
+ *   onProgress?: (progress:number, label:string)=>void,
+ *   mapId?: string,
+ *   skipPlacements?: boolean,
+ * }} [options] `skipPlacements` lets the map editor build `placements.json` props itself
+ *   (the editor owns their live groups and selection state).
  */
-export async function createWorld(scene, renderer, { quality = 'high', onProgress, mapId } = {}) {
+export async function createWorld(scene, renderer, { quality = 'high', onProgress, mapId, skipPlacements = false } = {}) {
   const q = QUALITY_SETTINGS[quality] ? quality : 'high';
   const report = (p, label) => {
     if (typeof onProgress === 'function') {
@@ -138,6 +145,8 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     renderer,
     quality: q,
     data: null,
+    /** World-build switches consumed by the builders (kept as an object; see createWorld options). */
+    options: { skipPlacements: skipPlacements === true },
     tex: null,
     materials: null,
     textures,
@@ -160,6 +169,9 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     smoke: null,
     pmremTarget: null,
     worldObjects: [],
+    /** Editor placements (one THREE.Group per placements.json entry; visual-only in v1). */
+    placementGroups: [],
+    placementCount: 0,
     disposed: false,
   };
 
@@ -236,6 +248,11 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     await nextFrame();
   }
 
+  // Editor-placed props go in as their own scene groups (NOT part of the world batcher):
+  // v1 placements are visual-only (no collision) and the editor needs them addressable.
+  report(0.9, 'PLACING EDITOR PROPS');
+  buildPlacements(ctx);
+
   report(0.93, 'FLUSHING GEOMETRY');
   const batchMeshes = ctx.batcher.flush(scene, ctx.materials, ctx.collideMeshes);
   for (const m of batchMeshes) objects.push(m);
@@ -273,6 +290,10 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     landmarks: ctx.data.landmarks,
     mapId: loaded.mapId,
     mapName: (ctx.data && typeof ctx.data.name === 'string' && ctx.data.name) || loaded.mapId,
+    /** Number of editor placements built from `placements.json` (0 for maps without any). */
+    placementCount: ctx.placementCount,
+    /** Per-placement groups in build order (editor / QA handles; visual-only in v1). */
+    placementGroups: ctx.placementGroups,
     /** 'island' for tropical maps, 'outpost' for the desert / range maps (audio bed switch). */
     style: islandStyle ? 'island' : 'outpost',
     /**
@@ -310,6 +331,11 @@ export async function createWorld(scene, renderer, { quality = 'high', onProgres
     },
     /** Debug info (dev tools). */
     debug: {
+      /** The live build context: data / tex / materials / renderer / quality / ground.
+       *  The map editor reuses it to build placement groups with the world's resources. */
+      get ctx() {
+        return ctx;
+      },
       get drawInfo() {
         return { sun: ctx.sun, lights: ctx.lights.length, cloths: ctx.cloths.length, batches: batchMeshes.length };
       },
