@@ -8,6 +8,48 @@
 import * as THREE from 'three';
 import { stdMaterial } from '../models/core.js';
 import { applyFoliageFx, resetFoliageFx } from './foliage-fx.js';
+import { applyAtmosphereFx } from './atmosphere-fx.js';
+
+// ---------------------------------------------------------------------------
+// ART PASS 3 — aerial haze + world-space macro detail for the island material set.
+// Only the ISLAND-specific materials are patched (legacy desert materials keep the
+// stock three.js fog path, so outpost-07 renders exactly as before). The haze is
+// directional (warm looking at the sun, cool away from it) and height-weighted
+// (thick over the lagoon, thinner above the canopy); the macro detail samples one
+// shared world-space noise texture so ground/stone tiles stop reading as wallpaper.
+// ---------------------------------------------------------------------------
+const ATM_FOG_ONLY = { name: 'island-haze' };
+const ATM_DETAIL = {
+  jungleGrass: { detail: true, macroScale: 1 / 21, mesoScale: 1 / 5.2, macroStrength: 0.52, roughStrength: 0.16, dapple: true, dappleStrength: 0.42, dappleScale: 0.46, colorA: [0.58, 0.63, 0.4], colorB: [1.22, 1.16, 0.95] },
+  leafLitter: { detail: true, macroScale: 1 / 18, mesoScale: 1 / 4.6, macroStrength: 0.5, roughStrength: 0.18, dapple: true, dappleStrength: 0.44, dappleScale: 0.5, colorA: [0.61, 0.52, 0.39], colorB: [1.18, 1.08, 0.9] },
+  beachSand: { detail: true, macroScale: 1 / 26, mesoScale: 1 / 7, macroStrength: 0.34, roughStrength: 0.1, colorA: [0.78, 0.73, 0.62], colorB: [1.14, 1.1, 1.02] },
+  mud: { detail: true, macroScale: 1 / 14, mesoScale: 1 / 4, macroStrength: 0.46, roughStrength: 0.12, dapple: true, dappleStrength: 0.28, dappleScale: 0.4, colorA: [0.55, 0.47, 0.36], colorB: [1.08, 1.02, 0.88] },
+  mossStone: { detail: true, macroScale: 1 / 17, mesoScale: 1 / 4.4, macroStrength: 0.4, crackStrength: 0.26, roughStrength: 0.22, roughFloor: 0.62, vertexClamp: 0.52, colorA: [0.62, 0.65, 0.55], colorB: [1.16, 1.14, 1.04] },
+  ruinStone: { detail: true, macroScale: 1 / 19, mesoScale: 1 / 4.8, macroStrength: 0.34, crackStrength: 0.34, roughStrength: 0.24, roughFloor: 0.62, vertexClamp: 0.52, colorA: [0.66, 0.64, 0.58], colorB: [1.14, 1.12, 1.05] },
+  ruinStoneDark: { detail: true, macroScale: 1 / 19, mesoScale: 1 / 4.8, macroStrength: 0.34, crackStrength: 0.34, roughStrength: 0.24, roughFloor: 0.62, vertexClamp: 0.52, colorA: [0.64, 0.62, 0.56], colorB: [1.12, 1.1, 1.03] },
+  shoreRock: { detail: true, macroScale: 1 / 13, mesoScale: 1 / 3.6, macroStrength: 0.42, crackStrength: 0.3, roughStrength: 0.26, roughFloor: 0.58, vertexClamp: 0.5, colorA: [0.58, 0.59, 0.55], colorB: [1.18, 1.17, 1.12] },
+  barkTrop: { detail: true, macroScale: 1 / 9, mesoScale: 1 / 3, macroStrength: 0.42, crackStrength: 0.3, roughStrength: 0.2, colorA: [0.62, 0.56, 0.48], colorB: [1.14, 1.1, 1.02] },
+  barkMoss: { detail: true, macroScale: 1 / 9, mesoScale: 1 / 3, macroStrength: 0.42, crackStrength: 0.26, roughStrength: 0.2, colorA: [0.6, 0.62, 0.5], colorB: [1.14, 1.12, 0.98] },
+  driftWood: { detail: true, macroScale: 1 / 8, mesoScale: 1 / 2.8, macroStrength: 0.34, crackStrength: 0.22, roughStrength: 0.18, colorA: [0.72, 0.71, 0.66], colorB: [1.12, 1.11, 1.06] },
+  bamboo: { detail: true, macroScale: 1 / 7, mesoScale: 1 / 2.4, macroStrength: 0.3, crackStrength: 0.1, roughStrength: 0.16, colorA: [0.72, 0.72, 0.56], colorB: [1.12, 1.12, 1.0] },
+  thatch: { detail: true, macroScale: 1 / 10, mesoScale: 1 / 3.2, macroStrength: 0.34, crackStrength: 0, roughStrength: 0.15, colorA: [0.66, 0.58, 0.44], colorB: [1.16, 1.1, 0.94] },
+  thatchDark: { detail: true, macroScale: 1 / 10, mesoScale: 1 / 3.2, macroStrength: 0.32, crackStrength: 0, roughStrength: 0.15, colorA: [0.65, 0.57, 0.43], colorB: [1.14, 1.08, 0.92] },
+  woven: { detail: true, macroScale: 1 / 8, mesoScale: 1 / 2.6, macroStrength: 0.28, crackStrength: 0, roughStrength: 0.14, colorA: [0.72, 0.64, 0.5], colorB: [1.12, 1.06, 0.92] },
+  rope: { detail: true, macroScale: 1 / 8, mesoScale: 1 / 2.6, macroStrength: 0.26, crackStrength: 0, roughStrength: 0.14, colorA: [0.7, 0.62, 0.48], colorB: [1.12, 1.06, 0.92] },
+};
+const ATM_KEYS = [
+  'jungleGrass', 'leafLitter', 'beachSand', 'mud', 'mossStone', 'ruinStone', 'ruinStoneDark', 'shoreRock',
+  'barkTrop', 'barkMoss', 'driftWood', 'bamboo', 'thatch', 'thatchDark', 'woven', 'rope',
+  'broadleaf', 'broadleafDark', 'frondLush', 'canopy', 'canopyDark', 'canopyPale',
+  'vegLeaf', 'vegLeafDark', 'vegLeafPale', 'grassBlade', 'grassBladeDry',
+];
+function apply_islandAtmosphere(M) {
+  for (const key of ATM_KEYS) {
+    const mat = M[key];
+    if (!mat || !mat.isMeshStandardMaterial) continue;
+    applyAtmosphereFx(mat, ATM_DETAIL[key] ?? ATM_FOG_ONLY);
+  }
+}
 
 function createMaterials(tex) {
   resetFoliageFx();
@@ -107,25 +149,25 @@ function createMaterials(tex) {
   // The island atlas already carries its own painted green; tints stay near-white so
   // the material colour does not double-darken it (see ISLAND_ASSETS.md §5).
   M.broadleaf = stdMaterial(tex.broadleaf ?? tex.frond, {
-    name: 'broadleaf', color: 0xdfebc5, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    name: 'broadleaf', color: 0xdfebc5, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.36, roughness: 1,
   });
   M.broadleafDark = stdMaterial(tex.broadleaf ?? tex.frond, {
-    name: 'broadleafDark', color: 0xa8bd8b, envMapIntensity: 0.26, side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    name: 'broadleafDark', color: 0xa8bd8b, envMapIntensity: 0.26, side: THREE.DoubleSide, alphaTest: 0.36, roughness: 1,
   });
   M.frondLush = stdMaterial(tex.tropicalFrond ?? tex.frond, {
-    name: 'frondLush', color: 0xe0f0c4, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.42, roughness: 1,
+    name: 'frondLush', color: 0xe0f0c4, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.34, roughness: 0.88,
   });
   // Canopy cluster atlas (lib.canopy): one card = a twig with 6-18 leaves, so the tree
   // crowns read dense at a fraction of the single-leaf card count. `canopyPale` is the
   // young sunlit flush used on the crown tops, `canopyDark` the shaded underside.
   M.canopy = stdMaterial(tex.canopy ?? tex.broadleaf ?? tex.frond, {
-    name: 'canopy', color: 0xd8e8bc, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    name: 'canopy', color: 0xd8e8bc, envMapIntensity: 0.3, side: THREE.DoubleSide, alphaTest: 0.36, roughness: 0.92,
   });
   M.canopyDark = stdMaterial(tex.canopy ?? tex.broadleaf ?? tex.frond, {
-    name: 'canopyDark', color: 0x9fb884, envMapIntensity: 0.24, side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    name: 'canopyDark', color: 0x9fb884, envMapIntensity: 0.24, side: THREE.DoubleSide, alphaTest: 0.36, roughness: 0.92,
   });
   M.canopyPale = stdMaterial(tex.canopy ?? tex.broadleaf ?? tex.frond, {
-    name: 'canopyPale', color: 0xf0f4cc, envMapIntensity: 0.32, side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    name: 'canopyPale', color: 0xf0f4cc, envMapIntensity: 0.32, side: THREE.DoubleSide, alphaTest: 0.36, roughness: 0.92,
   });
   // Vertex-colour variants used by the procedural tree generator ONLY. They carry a
   // baked `color` attribute (r = canopy AO, g = wind flex, b = hue jitter) and therefore
@@ -133,7 +175,7 @@ function createMaterials(tex) {
   // Never assign these to understory models (use the M.canopy* set instead).
   M.vegLeaf = stdMaterial(tex.canopy ?? tex.broadleaf ?? tex.frond, {
     name: 'vegLeaf', vertexColors: true, color: 0xffffff, envMapIntensity: 0.3,
-    side: THREE.DoubleSide, alphaTest: 0.4, roughness: 1,
+    side: THREE.DoubleSide, alphaTest: 0.32, roughness: 0.88,
   });
   M.vegLeafDark = stdMaterial(tex.canopy ?? tex.broadleaf ?? tex.frond, {
     name: 'vegLeafDark', vertexColors: true, color: 0x8fa877, envMapIntensity: 0.24,
@@ -166,21 +208,21 @@ function createMaterials(tex) {
     name: 'bamboo', envMapIntensity: 0.3, roughness: 0.85,
   });
   M.mossStone = stdMaterial(tex.mossStone ?? tex.stone, {
-    name: 'mossStone', vertexColors: true, envMapIntensity: 0.25,
+    name: 'mossStone', vertexColors: true, envMapIntensity: 0.18,
   });
   const bedrock = tex.bedrock ?? tex.mossStone ?? tex.stone;
   M.ruinStone = stdMaterial(bedrock, {
-    name: 'ruinStone', color: 0xe4e0d2, vertexColors: true, envMapIntensity: 0.3,
+    name: 'ruinStone', color: 0xe4e0d2, vertexColors: true, envMapIntensity: 0.2,
   });
   // Second ruin key, painted on the SAME volcanic masonry texture instead of the desert
   // `stone` set. Audit pass-2 (D-05) found the ruins mixing `ruinStone` (moss-stone) with
   // the shared desert `stoneDark` — two unrelated stone textures side by side, which read
   // as a black/white checkerboard. Island ruins now use ruinStone + ruinStoneDark only.
   M.ruinStoneDark = stdMaterial(bedrock, {
-    name: 'ruinStoneDark', color: 0xbfb6a4, vertexColors: true, envMapIntensity: 0.26,
+    name: 'ruinStoneDark', color: 0xbfb6a4, vertexColors: true, envMapIntensity: 0.18,
   });
   M.shoreRock = stdMaterial(bedrock, {
-    name: 'shoreRock', color: 0xc6c2b6, envMapIntensity: 0.3,
+    name: 'shoreRock', color: 0xc6c2b6, envMapIntensity: 0.2,
   });
   M.beachSand = stdMaterial(tex.beachSand ?? tex.sand, {
     name: 'beachSand', color: 0xf6eed6, vertexColors: true, envMapIntensity: 0.4, normalScale: 0.4,
@@ -204,15 +246,19 @@ function createMaterials(tex) {
   // single-leaf cards; bark / thatch / stone are deliberately left untouched.
   applyFoliageFx(M.broadleaf, { wind: 0.13, glow: 0.40, tint: [1.45, 1.32, 0.66] });
   applyFoliageFx(M.broadleafDark, { wind: 0.11, glow: 0.28, tint: [1.28, 1.20, 0.60] });
-  applyFoliageFx(M.frondLush, { wind: 0.17, glow: 0.46, tint: [1.34, 1.46, 0.62] });
+  applyFoliageFx(M.frondLush, { wind: 0.17, glow: 0.58, tint: [1.55, 1.42, 0.66] });
   applyFoliageFx(M.canopy, { wind: 0.13, glow: 0.48, tint: [1.50, 1.34, 0.62] });
   applyFoliageFx(M.canopyDark, { wind: 0.11, glow: 0.28, tint: [1.26, 1.18, 0.56] });
   applyFoliageFx(M.canopyPale, { wind: 0.13, glow: 0.60, tint: [1.68, 1.52, 0.74] });
-  applyFoliageFx(M.vegLeaf, { wind: 0.15, glow: 0.42, tint: [1.18, 1.16, 0.91], vertexPacked: true, ao: 1 });
+  applyFoliageFx(M.vegLeaf, { wind: 0.15, glow: 0.62, tint: [1.45, 1.34, 0.76], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.vegLeafDark, { wind: 0.13, glow: 0.30, tint: [1.26, 1.18, 0.56], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.vegLeafPale, { wind: 0.15, glow: 0.64, tint: [1.70, 1.54, 0.76], vertexPacked: true, ao: 1 });
   applyFoliageFx(M.grassBlade, { wind: 0.05, glow: 0.30, tint: [1.30, 1.30, 0.70] });
   applyFoliageFx(M.grassBladeDry, { wind: 0.045, glow: 0.22, tint: [1.22, 1.18, 0.66] });
+
+  // ART PASS 3: aerial haze + world-space macro detail (island materials only).
+  // Chained after the foliage injection so leaf cards also get the directional haze.
+  apply_islandAtmosphere(M);
 
   return M;
 }

@@ -354,9 +354,12 @@ export const SHORE_GLSL = /* glsl */ `
   /** Beach / seabed height at a world XZ position (bearing = atan2(x, z)). */
   float shoreGroundY(vec2 worldXZ) {
     float radius = length(worldXZ);
-    if (radius < 1e-4) return shoreHeight(0.0);
-    float bearing = atan(worldXZ.x, worldXZ.y);   // atan2(x, z)
-    return shoreHeight(max(0.0, radius - shoreWarp(bearing)));
+    // Single-expression form: the previous early-return version made the D3D11 shader
+    // compiler emit "use of potentially uninitialized variable (f_shoreGroundY)" for every
+    // ocean program. The epsilon also keeps atan(x, 0) defined at the very centre.
+    float bearing = atan(worldXZ.x, worldXZ.y + 1.0e-6);
+    float warped = max(0.0, radius - shoreWarp(bearing));
+    return shoreHeight(radius < 1.0e-4 ? 0.0 : warped);
   }
 
   /** Water depth at a world XZ position (positive under water, negative on dry sand). */

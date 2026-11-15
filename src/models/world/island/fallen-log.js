@@ -22,6 +22,17 @@ import {
 import { makeRNG } from '../../../utils.js';
 import { cylGeo, latheGeo, rockGeo, sphereGeo } from '../detail.js';
 import { leafCellUV, canopyQuad, grassQuad } from './leaf-atlas.js';
+/** Warm, light soil tint. M.mud is a vertex-colour material: a neutral tint baked dark
+ *  turned the thin soil mounds under props into hard-edged black discs (scatter review).
+ *  These tints keep the soil warm brown even where the bake floor is high. */
+function soilTint(geo) {
+  const n = geo.attributes.position.count;
+  const c = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { c[i * 3] = 1.055; c[i * 3 + 1] = 0.985; c[i * 3 + 2] = 0.9; }
+  geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return geo;
+}
+
 
 export const meta = { id: 'fallen-log', kind: 'world', group: 'flora', label: '鍊掓湪 路 FALLEN LOG' };
 
@@ -588,8 +599,10 @@ function addVine(parts, rng) {
 
 /** Rotten leaf litter / soil banked up against the log on the ground. */
 function addGround(parts, rng) {
-  const mound = sphereGeo(0.9, { segW: 10, segH: 6, tile: 1.4 });
-  mound.scale(1.05, 0.045, 0.45);
+  // narrow soil bank against the trunk: smaller radius, less flattened (hard black
+  // disc before)
+  const mound = sphereGeo(0.72, { segW: 10, segH: 6, tile: 1.4 });
+  mound.scale(0.92, 0.062, 0.44);
   mound.computeVertexNormals();
   // planar world-XZ UVs: the sphere UVs smeared the leaf-litter map into stripes
   push(parts.mud, planarUV(mound, 1.2), matrixFor(0.15, 0.006, 0.03, 0, 0.3, 0));
@@ -647,7 +660,7 @@ function fallenLogGeometry(hi, rng, qs) {
     canopyDark: merge(parts.canopyDark),
     grass: merge(parts.grass),
     fungus: merge(parts.fungus),
-    mud: bakeVertexAO(merge(parts.mud), { ground: 0.8, floor: 0.55, noise: 0.1, seed: 59 }),
+    mud: bakeVertexAO(soilTint(merge(parts.mud)), { ground: 1.18, floor: 0.92, noise: 0.08, seed: 59 }),
     litter: bakeVertexAO(merge(parts.litter), { ground: 0.6, floor: 0.6, noise: 0.08, seed: 61 }),
   };
 }

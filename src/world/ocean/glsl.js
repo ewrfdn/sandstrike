@@ -1,5 +1,5 @@
 /**
- * SANDSTRIKE // tropical ocean — GLSL library shared by the water, surf and wet-sand
+ * SANDSTRIKE // tropical ocean --GLSL library shared by the water, surf and wet-sand
  * shaders.
  *
  * The three meshes have to agree about the displacement to the millimetre (the foam ring
@@ -14,13 +14,14 @@
  * to know the local depth, so it must be included *after* `SHORE_GLSL`. That is the whole
  * trick behind the moving waterline: the swell fades out where the water gets shallow so
  * the bed can never be exposed, while the run-up term only pushes the surface *up* and is
- * clamped to stay at least 5 cm above the seabed — the surf mesh then looks for depth≈0.
+ * clamped to stay at least 5 cm above the seabed --the surf mesh then looks for depth--.
  *
  * Colours are linear HDR throughout: the scene is rendered into a HalfFloat composer
  * target and ACES-tone-mapped by the OutputPass, exactly like the sky dome.
  */
+import { SKY_GRADIENT_GLSL, SKY_GRADIENT_UNIFORMS } from '../sky.js';
 
-/** Small helpers + procedural noise used by every ocean shader (no textures). */
+/** Tonal helpers + procedural noise used by every ocean shader (no textures). */
 export const OCEAN_MATH_GLSL = /* glsl */ `
   float sat(float x) { return clamp(x, 0.0, 1.0); }
 
@@ -67,52 +68,42 @@ export const OCEAN_MATH_GLSL = /* glsl */ `
   }
 `;
 
-/** Directional palette uniforms: identical values drive the water body and the sky dome. */
-export const OCEAN_PALETTE_UNIFORMS = /* glsl */ `
-  uniform vec3 uSunDir;
-  uniform vec3 uSunColor;
-  uniform vec3 uHorizon;
-  uniform vec3 uZenith;
-  uniform vec3 uDust;
-`;
+/**
+ * Directional palette uniforms: identical values drive the water body and the sky dome.
+ * Declared once in `sky.js` so the sea haze, the fresnel reflection and the sky can never
+ * drift apart (the old copy of this block is what made the far sea wash out to white
+ * while the sky above it was already blue).
+ */
+export { SKY_GRADIENT_UNIFORMS as OCEAN_PALETTE_UNIFORMS };
 
 /**
- * The same simplified sunrise sky gradient the dome draws (minus the cloud cards), kept
- * byte-compatible with the old island-water shader so the sea and sky still meet cleanly.
+ * The exact analytic sky the dome draws (minus clouds), shared with `sky.js`:
+ * horizon haze with a warm sun-side lobe, three-stop vertical ramp and the sun halo.
+ * `skyColor()` is what makes the sea/sky seam disappear --the ocean dissolves its far
+ * plane into the very colour the dome shows at the same direction.
  */
-export const OCEAN_SKY_GLSL = /* glsl */ `
-  vec3 skyColor(vec3 dir) {
-    vec3 d = normalize(dir);
-    float h = max(d.y, 0.0);
-    float sunDot = clamp(dot(d, uSunDir), 0.0, 1.0);
-    vec3 flatDir = normalize(vec3(d.x, 0.0001, d.z));
-    vec3 flatSun = normalize(vec3(uSunDir.x, 0.0001, uSunDir.z));
-    float towardSun = clamp(dot(flatDir, flatSun), 0.0, 1.0);
-    vec3 c = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.62));
-    float band = exp(-h * 10.5) * (0.5 + 0.5 * towardSun);
-    c = mix(c, uDust, clamp(band, 0.0, 1.0) * 0.55);
-    c += uSunColor * pow(sunDot, 6.0) * 0.16;
-    c += uSunColor * pow(sunDot, 42.0) * 0.5;
-    return c;
-  }
-`;
+export { SKY_GRADIENT_GLSL as OCEAN_SKY_GLSL };
 
 /** Swell trains of the low-frequency displacement (kept from the old waveField, refined). */
 export const OCEAN_SWELL_TRAINS = Object.freeze([
-  Object.freeze({ dir: Object.freeze([0.978, 0.208]), length: 21.0, amp: 0.185, speed: 0.48 }),
-  Object.freeze({ dir: Object.freeze([0.695, -0.719]), length: 13.0, amp: 0.105, speed: 0.66 }),
-  Object.freeze({ dir: Object.freeze([0.620, 0.780]), length: 11.4, amp: 0.070, speed: 0.72 }),
-  Object.freeze({ dir: Object.freeze([0.454, 0.891]), length: 7.5, amp: 0.050, speed: 0.98 }),
-  Object.freeze({ dir: Object.freeze([0.951, -0.309]), length: 5.2, amp: 0.030, speed: 1.25 }),
-  Object.freeze({ dir: Object.freeze([0.035, 0.999]), length: 3.4, amp: 0.019, speed: 1.60 }),
+  // Wavelengths are deliberately *not* integer multiples of each other (22.7 / 14.3 / 9.1 /
+  // 6.7 / 4.3 / 3.1 m) and no single train dominates the amplitude budget any more: a train
+  // with 2-3x the amplitude of the others prints its own crests as evenly spaced parallel
+  // stripes across the whole bay, which is exactly what the reviewer kept seeing.
+  Object.freeze({ dir: Object.freeze([0.821, 0.571]), length: 22.7, amp: 0.105, speed: 0.50 }),
+  Object.freeze({ dir: Object.freeze([0.695, -0.719]), length: 14.3, amp: 0.088, speed: 0.64 }),
+  Object.freeze({ dir: Object.freeze([0.311, 0.950]), length: 9.1, amp: 0.074, speed: 0.78 }),
+  Object.freeze({ dir: Object.freeze([0.454, 0.891]), length: 6.7, amp: 0.056, speed: 0.96 }),
+  Object.freeze({ dir: Object.freeze([-0.309, 0.951]), length: 4.3, amp: 0.039, speed: 1.22 }),
+  Object.freeze({ dir: Object.freeze([0.035, 0.999]), length: 3.1, amp: 0.024, speed: 1.58 }),
 ]);
 
 /** High-frequency trains that only bend the analytic normal (never the displacement). */
 export const OCEAN_CHOP_TRAINS = Object.freeze([
-  Object.freeze({ dir: Object.freeze([0.700, 0.714]), length: 4.2, amp: 0.022, speed: 1.45 }),
-  Object.freeze({ dir: Object.freeze([-0.554, 0.832]), length: 2.6, amp: 0.014, speed: 1.90 }),
-  Object.freeze({ dir: Object.freeze([0.951, -0.309]), length: 1.7, amp: 0.008, speed: 2.35 }),
-  Object.freeze({ dir: Object.freeze([0.196, -0.981]), length: 1.15, amp: 0.005, speed: 2.80 }),
+  Object.freeze({ dir: Object.freeze([0.700, 0.714]), length: 4.7, amp: 0.020, speed: 1.45 }),
+  Object.freeze({ dir: Object.freeze([-0.554, 0.832]), length: 2.9, amp: 0.013, speed: 1.90 }),
+  Object.freeze({ dir: Object.freeze([0.951, -0.309]), length: 1.9, amp: 0.0075, speed: 2.35 }),
+  Object.freeze({ dir: Object.freeze([0.196, -0.981]), length: 1.3, amp: 0.0045, speed: 2.80 }),
 ]);
 
 const TAU = Math.PI * 2;
@@ -140,15 +131,22 @@ export const OCEAN_WAVE_GLSL = /* glsl */ `
   // Low-frequency swell: sum of directional trains, returns the height offset above the
   // still water level and writes the analytic horizontal gradient (dh/dx, dh/dz).
   float oceanSwell(vec2 p, float t, out vec2 grad) {
-    // slowly bending phase domain: identical in the displacement and the normal so the
-    // shading always matches the geometry that was actually moved
-    vec2 q = p + vec2(sin(p.y * 0.11 + t * 0.21) * 2.2, sin(p.x * 0.095 - t * 0.17) * 2.0);
+    // Multi-scale domain warp: two very different wavelengths plus a slow wobble. Straight
+    // sine trains at a fixed spacing read as equally spaced parallel stripes (the reviewer's
+    // #1 water note); bending the phase makes the crests wavy, breaks the equal spacing and
+    // lets individual trains run out of phase with each other.
+    vec2 q = p + vec2(sin(p.y * 0.031 + t * 0.09) * 8.3, cos(p.x * 0.027 - t * 0.07) * 7.6);
+    q += vec2(sin(p.y * 0.11 + t * 0.21) * 2.2, sin(p.x * 0.095 - t * 0.17) * 2.0);
+    q += vec2(cos(p.y * 0.0755 - t * 0.13) * 1.5, sin(p.x * 0.0655 + t * 0.11) * 1.4);
     grad = vec2(0.0);
     float height = 0.0;
     for (int i = 0; i < OCEAN_WAVES; i++) {
+      // per-train gust: each train swells and dies along its own line over ~35 m cells, so
+      // no crest can run coherently across the whole bay
+      float gust = 0.55 + 0.45 * sin(dot(uWaveDir[i], p) * 0.028 + float(i) * 1.7 + t * 0.05);
       float ph = dot(uWaveDir[i], q) * uWaveFreq[i] + t * uWaveSpeed[i];
-      height += uWaveAmp[i] * sin(ph);
-      grad += uWaveDir[i] * (uWaveAmp[i] * uWaveFreq[i] * cos(ph));
+      height += uWaveAmp[i] * gust * sin(ph);
+      grad += uWaveDir[i] * (uWaveAmp[i] * gust * uWaveFreq[i] * cos(ph));
     }
     return height;
   }
@@ -162,6 +160,16 @@ export const OCEAN_WAVE_GLSL = /* glsl */ `
       float ph = dot(uChopDir[i], p) * uChopFreq[i] + t * uChopSpeed[i];
       grad += uChopDir[i] * (uChopAmp[i] * uChopFreq[i] * cos(ph) * k);
     }
+    // Two extra hand-authored trains at very different wavelengths and directions, both
+    // phase-warped by the other. Anisotropy is what makes a real sea read as a sea instead
+    // of an evenly spaced grid of stripes.
+    float mid = smoothstep(0.015, 0.18, lod);
+    float wa = dot(p, vec2(0.86, 0.51)) * 1.31 + t * 1.15
+             + sin(dot(p, vec2(-0.42, 0.91)) * 0.37 + t * 0.40) * 2.3;
+    float wb = dot(p, vec2(-0.29, 0.96)) * 2.42 - t * 1.63
+             + sin(dot(p, vec2(0.94, -0.34)) * 0.51 - t * 0.33) * 1.9;
+    grad += vec2(0.86, 0.51) * cos(wa) * 1.31 * 0.0085 * mid;
+    grad += vec2(-0.29, 0.96) * cos(wb) * 2.42 * 0.0034 * mid;
     // slow gust field: breaks the regular interference pattern of the far swell trains
     float gust = 0.72 + 0.28 * sin(dot(p, vec2(0.021, 0.017)) + t * 0.11)
                * cos(dot(p, vec2(-0.013, 0.024)) - t * 0.07);
@@ -191,6 +199,11 @@ export const OCEAN_WAVE_GLSL = /* glsl */ `
                   + 0.42 * sin(bearing * 9.0 + 2.60);
     float runPh = radius * uSwashFreq + t * uSwashSpeed + arrival;
     float runAmp = (0.075 + 0.210 * exp(-max(depth, 0.0) * 0.70)) * smoothstep(-0.45, 0.22, depth);
+    // The bore only exists over the beach shelf. Past it the shoreline LUT is flat, so
+    // depth stops changing and the run-up term would keep oscillating at its 24 m
+    // wavelength across the entire open sea - that is the regular set of horizontal
+    // stripes the wide shots showed. Kill it with depth *and* with radius.
+    runAmp *= (1.0 - smoothstep(1.8, 5.0, max(depth, 0.0))) * (1.0 - smoothstep(74.0, 104.0, radius));
     runAmp *= 0.60 + 0.40 * sin(t * 0.21 + bearing * 3.0 + 0.60);
     float run = sin(runPh) * runAmp;
     // keep at least 5 cm of water above the bed: the surface may never expose the seabed
@@ -263,7 +276,17 @@ export const OCEAN_HAZE_UNIFORMS = /* glsl */ `
 export const OCEAN_HAZE_GLSL = /* glsl */ `
   vec3 applyOceanHaze(vec3 col, float dist, vec3 viewDir) {
     float haze = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-    vec3 hazeCol = skyColor(vec3(viewDir.x, 0.012, viewDir.z));
+    // The camera far plane clips the radial water grid at 420 m, and the sky dome draws
+    // behind everything. Force the sea to be *exactly* the sky's horizon colour by then,
+    // otherwise the clip edge shows up as a hard band across the frame (the old
+    // "horizontal white band" at the sea line). The two colours are the same function.
+    haze = max(haze, smoothstep(250.0, 414.0, dist));
+    // viewDir points FROM the surface TO the camera; the sky must be sampled along the
+    // actual view ray, i.e. the opposite horizontal direction. Getting this wrong put the
+    // warm sun-side horizon colour on the anti-sun side, which is what made the far sea a
+    // pale warm band under a cool blue sky (the seam the review flagged).
+    vec3 rayDir = normalize(-viewDir);
+    vec3 hazeCol = skyColor(vec3(rayDir.x, 0.012, rayDir.z));
     return mix(col, hazeCol, clamp(haze, 0.0, 1.0));
   }
 `;

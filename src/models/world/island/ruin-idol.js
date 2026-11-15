@@ -17,6 +17,7 @@ import { matrixFor } from '../../core.js';
 import { makeRNG } from '../../../utils.js';
 import { cylGeo, emit, plateGeo, rockGeo, tubeGeo } from '../detail.js';
 import { leafQuad } from './leaf-atlas.js';
+import { hewnBlockGeo, applyMasonryTint } from './stone-detail.js';
 
 // ---------------------------------------------------------------------------
 // vertex-colour tinting
@@ -138,27 +139,39 @@ function hash01(n, salt = 0) {
   return v - Math.floor(v);
 }
 
-/** Bevelled stone block whose outer size is exactly w × h × d (m). */
+/** Irregular hewn ashlar block whose outer size is exactly w × h × d (m). */
 function block(add, key, x, y, z, w, h, d, opts = {}) {
-  // per-stone masonry variation: randomised bevel width, texture rotation and UV
-  // offset so no two ashlar blocks wear the same moss patch the same way
-  const r1 = hash01(x * 9.1 + y * 4.3 + z * 6.7, 31);
-  const bevel = Math.min(0.008 + r1 * 0.012, w * 0.22, h * 0.22, d * 0.22);
-  const geo = plateGeo(w - 2 * bevel, h - 2 * bevel, d, { bevel, tile: TILE });
-  if (hash01(x * 3.3 + z * 5.1 + y * 1.7, 32) < 0.48) {
-    const uv = geo.attributes.uv;
+  const seed = Math.floor(hash01(x * 9.1 + y * 4.3 + z * 6.7, 31) * 1e6) + 1;
+  const r1 = hash01(seed, 3);
+  const bevel = Math.min(0.022 + r1 * 0.018, w * 0.24, h * 0.24, d * 0.24);
+  const geo = hewnBlockGeo(w, h, d, {
+    bevel,
+    seg: 2,
+    tile: TILE,
+    seed,
+    warp: 0.06 + hash01(seed, 4) * 0.06,
+    chip: 0.88,
+    rough: 0.0032,
+    broken: opts.broken || 0,
+  });
+  const uv = geo.attributes.uv;
+  if (hash01(seed, 32) < 0.5) {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
   }
   // Carved face / chest planes (local z < -0.3) are biased onto a stone-rich cell
   // of the mossStone atlas and tinted a touch brighter, so the features read as
   // clean dressed ashlar against the mossy body instead of disappearing in moss.
   const facePlane = z < -0.3;
+  applyMasonryTint(geo, {
+    w, h, d, seed,
+    base: facePlane && key === 'ruinStone' ? FACE_TINT : [1, 1, 1],
+    moss: facePlane && key === 'ruinStone' ? 0.14 : key === 'mossStone' ? 1 : 0.3,
+  });
   add(key, geo, x, y, z, opts.rx || 0, opts.ry || 0, opts.rz || 0, {
     uvOffset: opts.uvOffset || (facePlane ? FACE_UV : [
       hash01(x * 13.1 + y * 7.7 + z * 2.3, 3),
       hash01(z * 11.3 + y * 5.1 + x * 1.9, 9),
     ]),
-    tint: opts.tint || (facePlane && key === 'ruinStone' ? FACE_TINT : null),
   });
 }
 
@@ -194,6 +207,10 @@ function buildRuinIdol(ctx, item, preview, index) {
   // the head is deliberately oversized (colossal head on a small bust)
   const headScale = new THREE.Matrix4().makeScale(1.2, 1.2, 1.2);
   const addHead = (key, geo, lx = 0, ly = 0, lz = 0, rx = 0, ry = 0, rz = 0, opts) => {
+    // every head piece must carry the vertex-colour attribute: a batched geometry
+    // that mixes tinted blocks with untinted head decoration renders the untinted
+    // pieces black (they used to read as black lumps sitting on the skull crown).
+    prepareTint(geo, lx, ly, lz, key, opts && opts.tint);
     emit(ctx, key, geo,
       base.clone().multiply(headPlace).multiply(headRot).multiply(headScale)
         .multiply(matrixFor(lx, ly, lz, rx, ry, rz)), opts);
@@ -226,6 +243,11 @@ function buildRuinIdol(ctx, item, preview, index) {
   block(add, 'ruinStoneDark', 0.98, 0.7, -0.2, 0.24, 0.3, 0.4, { rz: 0.4 });
   // upper chest / collar shelf
   block(add, 'ruinStone', 0, 1.14, 0.02, 1.08, 0.22, 0.86, { rz: -0.02 });
+  // broken chip out of the collar's left shoulder
+  block(add, 'dark', -0.42, 0.62, -0.34, 0.16, 0.12, 0.10, { rz: 0.4, rx: 0.2 });
+  block(add, 'ruinStone', -0.5, 0.58, -0.3, 0.1, 0.08, 0.08, { rz: 0.9 });
+  // long hairline crack down the chest, off-centre
+  block(add, 'dark', 0.18, 0.28, -0.365, 0.016, 0.5, 0.03, { rz: 0.08 });
   // carved V-collar band down the chest front
   for (const sd of [-1, 1]) {
     block(add, 'ruinStoneDark', sd * 0.2, 1.0, -0.51, 0.08, 0.42, 0.06, { rz: sd * 0.52 });
@@ -284,10 +306,15 @@ function buildRuinIdol(ctx, item, preview, index) {
   block(addHead, 'ruinStoneDark', -0.34, 0.25, -0.42, 0.2, 0.16, 0.2, { rz: 0.55, rx: 0.3 });
   // eye sockets: dark recesses framed by brow above, cheek below, nose and temple
   for (const sd of [-1, 1]) {
-    block(addHead, 'dark', sd * 0.23, 0.02, -0.33, 0.36, 0.24, 0.28, { rz: -sd * 0.05 });
-    // inner shadow block behind the socket lip: the hole reads 24 cm deep
-    block(addHead, 'dark', sd * 0.23, 0.03, -0.2, 0.24, 0.16, 0.18, { rz: -sd * 0.05 });
+    block(addHead, 'dark', sd * 0.23, 0.015, -0.315, 0.40, 0.27, 0.30, { rz: -sd * 0.05 });
+    // inner shadow block behind the socket lip: the hole reads 30 cm deep
+    block(addHead, 'dark', sd * 0.23, 0.03, -0.17, 0.30, 0.20, 0.20, { rz: -sd * 0.05 });
+    // rain-washed stain running out of the socket down the cheek
+    block(addHead, 'ruinStoneDark', sd * 0.25, -0.16, -0.455, 0.06, 0.24, 0.02, { rz: -sd * 0.04 });
   }
+  // one socket is blind with moss and a fallen eyelid chip: weathering with a face
+  block(addHead, 'mossStone', -0.23, -0.045, -0.30, 0.14, 0.10, 0.08, { rz: 0.16 });
+  block(addHead, 'ruinStoneDark', 0.23, 0.10, -0.50, 0.16, 0.07, 0.06, { rz: 0.22, rx: 0.12 });
   // cheekbones project past the sockets
   for (const sd of [-1, 1]) {
     block(addHead, 'ruinStone', sd * 0.33, -0.12, -0.44, 0.3, 0.28, 0.22,
@@ -333,6 +360,10 @@ function buildRuinIdol(ctx, item, preview, index) {
   // chin cleft chip and a chipped jaw angle
   block(addHead, 'ruinStoneDark', 0.02, -0.55, -0.4, 0.1, 0.12, 0.08, { rz: 0.2 });
   block(addHead, 'mossStone', -0.34, -0.56, -0.18, 0.16, 0.14, 0.18, { rz: 0.4, rx: 0.2 });
+  // hairline cracks: two on the forehead, one down the right cheek
+  block(addHead, 'dark', 0.12, 0.34, -0.515, 0.018, 0.20, 0.03, { rz: 0.26 });
+  block(addHead, 'dark', -0.06, 0.40, -0.515, 0.014, 0.13, 0.03, { rz: -0.34 });
+  block(addHead, 'dark', 0.40, -0.02, -0.455, 0.016, 0.26, 0.03, { rz: 0.14 });
   // carved pattern band across the brow (incised glyph strokes)
   for (let i = 0; i < 4; i++) {
     block(addHead, i % 2 ? 'ruinStoneDark' : 'ruinStone',

@@ -9,6 +9,7 @@
  */
 import { clamp } from '../utils.js';
 import { updateFoliageFx } from './foliage-fx.js';
+import { configureAtmosphere, updateAtmosphereFx, ensureDetailTexture } from './atmosphere-fx.js';
 
 const num = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
 
@@ -39,6 +40,14 @@ function updateCloths(ctx, time) {
 
 function updateWorld(ctx, dt, time) {
   if (ctx.disposed) return;
+  // ART PASS 3: first frame — build the shared detail texture and push the map's
+  // haze/sun settings into the material-side atmosphere uniforms (see atmosphere-fx.js).
+  if (!ctx._atmosphereReady) {
+    ensureDetailTexture();
+    configureAtmosphere(ctx.data?.environment);
+    ctx._atmosphereReady = true;
+  }
+  updateAtmosphereFx(time);
   if (ctx.skyMaterial) ctx.skyMaterial.uniforms.uTime.value = time;
   if (ctx.glowPoints) ctx.glowPoints.material.uniforms.uTime.value = time;
   if (ctx.dust) ctx.dust.material.uniforms.uTime.value = time;

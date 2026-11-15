@@ -2,13 +2,6 @@
   "version": 1,
   "edits": [
     {
-      "target": "island.flora.jungleTrees:0",
-      "x": 500,
-      "z": 500,
-      "ry": 3.48,
-      "s": 1.07
-    },
-    {
       "target": "island.flora.jungleTrees:4",
       "x": -37.963,
       "z": 14.824,
@@ -160,13 +153,6 @@
       "x": 7.678,
       "z": 37.13,
       "ry": 0,
-      "s": 1
-    },
-    {
-      "target": "island.village.huts:3",
-      "x": 500,
-      "z": -500,
-      "ry": -3.1416,
       "s": 1
     },
     {

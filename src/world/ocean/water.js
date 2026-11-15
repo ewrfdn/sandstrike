@@ -1,11 +1,11 @@
 /**
- * SANDSTRIKE // tropical ocean — the water surface.
+ * SANDSTRIKE // tropical ocean —the water surface.
  *
  * One draw call: a tessellated radial grid (dense ring spacing near the shore, geometric
  * growth out to a 470 m horizon) whose vertices are displaced by the shared wave model.
  *
  * Fragment shading is a small physically-motivated water model:
- *   1. refraction — the view ray is refracted into the water with the wave normal and
+ *   1. refraction —the view ray is refracted into the water with the wave normal and
  *      marched onto the analytically-known sea bed (shared shore LUT) in 1-2 steps, then
  *      the build-time seabed capture is sampled at that world XZ (uSeabedRect). The
  *      sample is perturbed by the wave normal so the bottom image wobbles with the surface.
@@ -44,13 +44,22 @@ const WATER_VERT = /* glsl */ `
   ${OCEAN_WAVE_GLSL}
 
   varying vec3 vWorld;
+  varying float vDistance;
 
   void main() {
     vec4 world = modelMatrix * vec4(position, 1.0);
     vec2 grad;
     float height = oceanSurface(world.xz, uTime, grad);
-    world.y += height;
+    // The radial grid is dense near the shore and coarse out to the horizon: past ~60 m one
+    // grid ring is already wider than a swell half-wavelength, so the interpolated surface
+    // height turns into flattened concentric facets —visible as a set of regular bands
+    // across the open sea. Fade the *geometric* displacement out early and let the analytic
+    // per-fragment normals keep carrying the wave shading (they cost nothing per ring).
+    float camDist = length(world.xz - cameraPosition.xz);
+    float swellFade = 1.0 - smoothstep(45.0, 125.0, camDist);
+    world.y += height * swellFade;
     vWorld = world.xyz;
+    vDistance = length(cameraPosition - world.xyz);
     gl_Position = projectionMatrix * viewMatrix * world;
   }
 `;
@@ -88,7 +97,11 @@ const WATER_FRAG = /* glsl */ `
     float dist = length(toCam);
     vec3 viewDir = toCam / max(dist, 0.0001);
     vec2 p = vWorld.xz;
+    // Depth for colour/absorption is measured against the *undisplaced* still-water level.
+    // Using the displaced vertex height made the coarse far rings of the radial grid show up
+    // as concentric colour bands (the geometry displacement is only resolved near the shore).
     float surfaceY = vWorld.y;
+    float stillY = uShoreLevel;
 
     // fine chop fades with distance; swell survives (it moves the geometry)
     float lod = exp(-dist * 0.028);
@@ -97,11 +110,45 @@ const WATER_FRAG = /* glsl */ `
     vec2 swellGrad;
     oceanSurface(p, uTime, swellGrad);
     vec2 grad = swellGrad + oceanChop(p, uTime, lod);
+
+    // ---- capillary ripples: analytic trains with ~0.5-3 m wavelengths. They only bend the
+    //      normal (never the geometry) and only within ~45 m, which is where a beach camera
+    //      can resolve them; they are what gives the low sun a shimmering "wet" surface
+    //      instead of a plastic sheet, and they modulate the fresnel so the sky reflection
+    //      visibly breathes even when the sun is not in frame.
+    float capLod = 1.0 - smoothstep(10.0, 48.0, dist);
+    float capLod2 = 1.0 - smoothstep(4.0, 20.0, dist);
+    if (capLod > 0.01) {
+      float a1 = dot(p, vec2(2.70, 1.90)) + uTime * 2.30;
+      float a2 = dot(p, vec2(-1.43, 2.91)) - uTime * 1.87;
+      float a3 = dot(p, vec2(3.61, -2.19)) + uTime * 2.71;
+      vec2 capillary = vec2(
+        cos(a1) * 2.70 + cos(a2) * -1.43 + cos(a3) * 3.61,
+        cos(a1) * 1.90 + cos(a2) * 2.91 + cos(a3) * -2.19
+      );
+      grad += capillary * 0.0150 * capLod;
+    }
+    if (capLod2 > 0.01) {
+      // finer set: short gravity-capillary waves, the ones that break the specular into
+      // individual sparkles right in front of the camera
+      float b1 = dot(p, vec2(6.10, -4.30)) + uTime * 3.40;
+      float b2 = dot(p, vec2(-5.20, 5.90)) - uTime * 3.05;
+      vec2 fine = vec2(cos(b1) * 6.10 + cos(b2) * -5.20, cos(b1) * -4.30 + cos(b2) * 5.90);
+      grad += fine * 0.0042 * capLod2;
+    }
     vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
+
+    // Distance flattening: at grazing angles a small slope change sweeps the reflected ray
+    // across the whole sky gradient, so an undamped wave field turns into regular bands
+    // ("corrugated metal"). Damp the normal hard and early with range: past ~90 m the sea
+    // must read as a pure colour gradient, never as stripes.
+    float farCalm = smoothstep(10.0, 85.0, dist);
+    grad *= mix(1.0, 0.09, farCalm);
+    n = normalize(vec3(-grad.x, 1.0, -grad.y));
 
     // ---- water depth (negative above the waterline: thin swash film over the sand)
     float groundY = shoreGroundY(p);
-    float depth = surfaceY - groundY;
+    float depth = stillY - groundY;
     float d = max(depth, 0.03);
 
     // ---- 1. refraction: march the refracted view ray onto the analytic sea bed
@@ -136,10 +183,12 @@ const WATER_FRAG = /* glsl */ `
     // ---- 3. caustics on the shallow bed (small, soft, gone by ~4 m depth; only visible
     //         when looking down into the water, not at grazing angles)
     #if OCEAN_CAUSTICS
-      float causticMask = smoothstep(0.03, 0.30, d) * (1.0 - smoothstep(1.2, 3.8, d));
-      causticMask *= smoothstep(0.06, 0.38, clamp(dot(n, viewDir), 0.0, 1.0));
+      float causticMask = smoothstep(0.03, 0.26, d) * (1.0 - smoothstep(1.4, 4.6, d));
+      causticMask *= smoothstep(0.06, 0.34, clamp(dot(n, viewDir), 0.0, 1.0));
       float caustic = oceanCaustic(Q + n.xz * 0.4, uTime);
-      bed *= 1.0 + caustic * 0.16 * causticMask;
+      // two scales: the coarse web plus a fine sparkle that only reads close to the camera
+      caustic += oceanCaustic(Q * 2.7 + 11.0, uTime * 1.33) * 0.45;
+      bed *= 1.0 + caustic * 0.34 * causticMask;
     #endif
 
     // ---- 2. water body: per-channel absorption + depth in-scatter
@@ -170,22 +219,55 @@ const WATER_FRAG = /* glsl */ `
     // ---- 4. fresnel sky reflection (slightly damped + tinted so the tropical body
     //         colour survives at the grazing angles most beach views are shot from)
     float fresnel = 0.02 + 0.80 * pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 5.0);
-    vec3 skyReflection = skyColor(reflDir) * vec3(0.82, 0.93, 1.0);
+    // far water: calm the reflection down so the horizon is a soft sheen, not stripes
+    fresnel *= 1.0 - farCalm * 0.45;
+    // At range a tiny slope change sweeps the reflected ray across the whole sky gradient,
+    // which prints the wave trains as regular horizontal bands ("corrugated metal"). Blend
+    // the reflected ray toward the horizon direction so the far sea is a flat soft sheen.
+    vec3 rayDir = normalize(-viewDir);
+    vec3 farSky = skyColor(vec3(rayDir.x, 0.10, rayDir.z));
+    vec3 skyReflection = mix(skyColor(reflDir), farSky, clamp(farCalm * 0.72, 0.0, 1.0)) * vec3(0.82, 0.93, 1.0);
     vec3 col = mix(body, skyReflection, clamp(fresnel, 0.0, 0.86));
 
     // ---- sun glitter / sun road (HDR so the bloom picks it up)
     vec3 sunDir = normalize(uSunDir);
-    vec3 halfV = normalize(sunDir + viewDir);
+    // epsilon: normalize(sunDir + viewDir) is a NaN when the camera looks straight away
+    // from the sun through the water (the two vectors cancel exactly) —that NaN used to
+    // be smeared into a black block by the bloom mip chain.
+    vec3 halfV = normalize(sunDir + viewDir + vec3(1.0e-5));
     float nh = max(dot(n, halfV), 0.0);
-    vec2 flatView = normalize(viewDir.xz + vec2(1e-4));
-    vec2 flatSun = normalize(sunDir.xz + vec2(1e-4));
-    float toward = pow(max(dot(flatView, flatSun), 0.0), 6.0);
-    float shimmer = 0.55 + 0.45 * sin(uTime * 1.7 + dot(p, vec2(0.62, 0.83)) * 1.3 + 0.5);
+    // The sun road lives where the water lies between the camera and the sun, so this has
+    // to be the *view ray* direction (camera -> surface). Using surface -> camera inverted
+    // the whole highlight: every sunward shot rendered with the road behind it.
+    vec2 toSurface = normalize(-viewDir.xz + vec2(1.0e-4));
+    vec2 flatSun = normalize(sunDir.xz + vec2(1.0e-4));
+    float toward = max(dot(toSurface, flatSun), 0.0);
+    // the glitter path breathes: wave slope variance modulates how tight the highlight is.
+    // Both modulators are high-frequency (a few metres), so they must be faded out with
+    // distance or they print as evenly spaced stripes on the sun side of the bay.
+    float shimmerRaw = 0.55 + 0.45 * sin(uTime * 1.7 + dot(p, vec2(0.62, 0.83)) * 1.3 + 0.5);
+    float shimmer = mix(0.78, shimmerRaw, 1.0 - farCalm);
+    // multi-scale slope noise breaks the path into drifting sparkle clusters
+    float sparkleNoise = fbm2r(p * 0.21 + vec2(uTime * 0.05, -uTime * 0.037));
+    float sparkle = mix(0.92, 0.55 + 0.75 * sparkleNoise, 1.0 - farCalm);
+    // three lobes: broad sheen (any wave face), sharp glints, and the sparkling grains
+    // that only the near-field capillary normals can produce
     float glint = pow(nh, 620.0) * 2.4 + pow(nh, 1600.0) * 8.0;
-    col += uSunColor * glint * (0.6 + toward * 4.6) * shimmer;
-    col += uSunColor * pow(nh, 48.0) * 0.020;
+    glint += pow(nh, 90.0) * 0.06;
+    glint *= (0.35 + 0.65 * capLod) * sparkle;
+    col += uSunColor * glint * (0.32 + pow(toward, 5.0) * 3.0) * shimmer;
     // broad warm sheen on the water toward the sun (the "sun road")
-    col += uSunColor * toward * pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 6.0) * 0.05;
+    col += uSunColor * pow(nh, 24.0) * 0.02;
+    // the classic elongated path: strongest toward the sun azimuth at grazing angles.
+    // The ripple modulation is deliberately long (about 17 m) *and* faded with distance:
+    // a 5 m ripple at 150 m is far below one pixel and prints the road as evenly spaced
+    // horizontal stripes, which is what the reviewer kept seeing on the sun side.
+    float grazing = clamp(1.0 - abs(viewDir.y), 0.0, 1.0);
+    float roadMask = pow(toward, 2.6) * pow(grazing, 2.4);
+    float roadRipple = 0.62 + 0.38 * sin(dot(p, vec2(0.21, 0.37)) * 0.75 + uTime * 0.55);
+    roadRipple = mix(1.0, roadRipple, 1.0 - farCalm);
+    float roadCore = pow(toward, 26.0);
+    col += uSunColor * (roadMask * roadRipple * 0.17 + roadCore * roadRipple * 0.26);
 
     // ---- horizon haze: dissolve into the morning sky before the camera far plane
     col = applyOceanHaze(col, dist, viewDir);
@@ -198,7 +280,11 @@ const WATER_FRAG = /* glsl */ `
     float alpha = mix(0.55, 1.0, smoothstep(0.05, 1.20, depth));
     float filmAlpha = 0.42 * smoothstep(-0.045, -0.005, depth) * (1.0 - smoothstep(0.03, 0.13, depth));
     alpha = max(alpha * cover, filmAlpha);
-    alpha = mix(alpha, 1.0, smoothstep(60.0, 200.0, dist));
+    // The water only needs to be transparent where the real sea bed can actually be seen.
+    // Past a few tens of metres the terrain's sand-ripple texture (4 m repeat) aliases into
+    // regular moire bands through a semi-transparent surface, so the surface goes opaque
+    // early: absorption makes the bed invisible there anyway.
+    alpha = mix(alpha, 1.0, smoothstep(22.0, 62.0, dist));
     if (alpha < 0.004) discard;
 
     gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));

@@ -16,6 +16,7 @@ import { matrixFor } from '../../core.js';
 import { makeRNG } from '../../../utils.js';
 import { cylGeo, emit, plateGeo, rockGeo, tubeGeo } from '../detail.js';
 import { leafQuad } from './leaf-atlas.js';
+import { hewnBlockGeo, applyMasonryTint, stoneTint } from './stone-detail.js';
 
 export const meta = { id: 'ruin-wall', kind: 'world', group: 'ruin', label: '遗迹残墙 · RUIN WALL' };
 
@@ -160,17 +161,34 @@ function inBreach(x, y) {
   return dx * dx + dy * dy < 1;
 }
 
-/** Bevelled ashlar block whose outer size is exactly w × h × d (m). */
+/**
+ * Irregular hewn ashlar block whose outer size is exactly w × h × d (m).
+ *
+ * ART PASS 3: the old version was a bevelled box — same silhouette for every
+ * stone, sub-centimetre bevel and a flat face, which read as LEGO. Now every
+ * stone is a `hewnBlockGeo()`: independently warped corners, taper / shear, a
+ * knocked-off corner chip, surface roughness and a chamfer band that is tinted
+ * dark (the old bright-cyan sky-lit highlight on every course joint).
+ */
 function block(ctx, add, key, x, y, z, w, h, d, opts = {}) {
-  // per-stone masonry variation: randomised bevel width, texture rotation and UV
-  // offset so no two ashlar blocks wear the same moss patch the same way
-  const r1 = hash01(x * 9.1 + y * 4.3 + z * 6.7, 31);
-  const bevel = Math.min(0.008 + r1 * 0.012, w * 0.22, h * 0.22, d * 0.22);
-  const geo = plateGeo(w - 2 * bevel, h - 2 * bevel, d, { bevel, tile: TILE });
-  if (hash01(x * 3.3 + z * 5.1 + y * 1.7, 32) < 0.48) {
-    const uv = geo.attributes.uv;
+  const seed = Math.floor(hash01(x * 9.1 + y * 4.3 + z * 6.7, 31) * 1e6) + 1;
+  const r1 = hash01(seed, 3);
+  const bevel = Math.min(0.03 + r1 * 0.022, w * 0.24, h * 0.24, d * 0.24);
+  const geo = hewnBlockGeo(w, h, d, {
+    bevel,
+    seg: ctx.stage === true ? 2 : 1,
+    tile: TILE,
+    seed,
+    warp: 0.075 + hash01(seed, 4) * 0.065,
+    chip: 0.88,
+    rough: 0.0035,
+    broken: opts.broken || 0,
+  });
+  const uv = geo.attributes.uv;
+  if (hash01(seed, 32) < 0.5) {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
   }
+  applyMasonryTint(geo, { w, h, d, seed, base: opts.base || [1, 1, 1], moss: key === 'mossStone' ? 1 : 0.34 });
   add(key, geo, x, y, z, opts.rx || 0, opts.ry || 0, opts.rz || 0, {
     uvOffset: opts.uvOffset || [
       hash01(x * 13.1 + y * 7.7 + z * 2.3, 3),
@@ -198,23 +216,39 @@ function buildRuinWall(ctx, item, preview, index) {
   const brickD = ROW_D;
 
   // ------------------------------------------------------------- rubble core
-  // Dark core that fills the 0.2 m cavity between the two masonry rows. It is
-  // built in short vertical strips so the breach is a genuine see-through hole,
-  // and each strip stops just under the collapsed top.
-  const coreSeg = 24;
+  // Dark core that fills the cavity between the two masonry rows. ART PASS 3:
+  // the old core was 24 narrow strips with 2 cm gaps between them, so a horizontal
+  // joint in the front row could line up with a core gap and a joint in the back
+  // row and show the bright sky/sea through the wall (critic P1-6). The strips now
+  // overlap heavily and a second dark backing layer sits directly behind each row's
+  // face, so every joint is guaranteed to open onto dark stone 1–3 cm away.
+  const coreSeg = 20;
+  const coreW = (WALL.length / coreSeg) + 0.12; // overlap
   for (let i = 0; i < coreSeg; i++) {
     const x = -halfLen + (i + 0.5) * ((WALL.length) / coreSeg);
     const top = Math.max(0.25, topAt(x) - 0.06);
     // leave the breach open: split the strip into below / above pieces
     if (inBreach(x, 1.02)) {
       const lowTop = 0.3;
-      add('dark', plateGeo(0.23, lowTop, 0.2, { bevel: 0.004, tile: 1.4 }), x, lowTop / 2, 0);
+      add('ruinStoneDark', plateGeo(coreW, lowTop, 0.34, { bevel: 0.004, tile: 1.4 }), x, lowTop / 2, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
       const hiBot = 1.72;
       if (top > hiBot + 0.05) {
-        add('dark', plateGeo(0.23, top - hiBot, 0.2, { bevel: 0.004, tile: 1.4 }), x, (top + hiBot) / 2, 0);
+        add('ruinStoneDark', plateGeo(coreW, top - hiBot, 0.34, { bevel: 0.004, tile: 1.4 }), x, (top + hiBot) / 2, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
       }
     } else {
-      add('dark', plateGeo(0.23, top, 0.2, { bevel: 0.004, tile: 1.4 }), x, top / 2, 0);
+      add('ruinStoneDark', plateGeo(coreW, top, 0.34, { bevel: 0.004, tile: 1.4 }), x, top / 2, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
+    }
+  }
+      // continuous dark backing right behind both dressed faces (kills any through-joint).
+  // It sits only 5 cm behind the nominal face plane, so even the thinnest remaining
+  // crack opens onto dark stone instead of the bright sky / sea.
+  for (const row of [-1, 1]) {
+    for (let i = 0; i < coreSeg; i++) {
+      const x = -halfLen + (i + 0.5) * ((WALL.length) / coreSeg);
+      const top = Math.max(0.2, topAt(x) - 0.03);
+      if (inBreach(x, 1.02)) continue;
+      add('ruinStoneDark', plateGeo(coreW + 0.04, top, 0.05, { bevel: 0.003, tile: 1.4 }),
+        x, top / 2, row * (WALL.depth * 0.5 - 0.145), 0, 0, 0, { tint: [0.42, 0.39, 0.35] });
     }
   }
 
@@ -237,7 +271,9 @@ function buildRuinWall(ctx, item, preview, index) {
       let cursor = dir === 1 ? -halfLen : halfLen;
       let g = 0;
       while ((dir === 1 && cursor < halfLen) || (dir === -1 && cursor > -halfLen)) {
-        const w = 0.46 + rng() * 0.36; // block length in X
+        // ART PASS 3: cyclopean-ish bond — mostly short stones with the odd
+        // 0.9–1.3 m block, so the courses never read as an even brick grid
+        const w = rng() < 0.16 ? 0.9 + rng() * 0.42 : 0.34 + rng() * 0.44;
         const bw = Math.min(w, dir === 1 ? halfLen - 0.09 - cursor : cursor + halfLen - 0.09);
         if (bw < 0.16) break;
         const xc = dir === 1 ? cursor + bw / 2 : cursor - bw / 2;
@@ -245,20 +281,29 @@ function buildRuinWall(ctx, item, preview, index) {
         const missing = rng() < 0.055; // a few stones have dropped out near the top
         const visible = y0 < courseTop - 0.03 && !inBreach(xc, yc) && !(missing && y0 > courseTop - 0.5);
         if (visible) {
-          const h = COURSE - 0.028 - rng() * 0.012;
+          // ART PASS 3 / critic P1-6: stones now *interlock* — every block overruns
+          // its course cell by ~2 cm vertically and horizontally, so the up-facing
+          // chamfer of a block is buried inside its neighbour instead of leaving an
+          // open V-slot along every joint (the slot used to catch the cool sky light
+          // and read as a bright cyan line). The dark backing sits 5 cm behind.
+          const h = COURSE + 0.022 - rng() * 0.006;
           const d = brickD - 0.02 + rng() * 0.03;
           // small settled/tilted offsets: nothing in a ruin is perfectly plumb
-          const jitterX = (rng() - 0.5) * 0.02;
-          // individual blocks step in and out of the wall face (±4.5 cm) so the
+          const jitterX = (rng() - 0.5) * 0.024;
+          // individual blocks step in and out of the wall face (±4 cm) so the
           // masonry reads as separate stones in depth, not one flat panel
-          const relief = (rng() - 0.5) * 0.09;
+          const relief = (rng() - 0.5) * 0.08;
           const jitterZ = relief;
-          const tiltZ = (rng() - 0.5) * 0.035 + relief * 0.35;
-          const tiltY = (rng() - 0.5) * 0.03;
+          const tiltZ = (rng() - 0.5) * 0.05 + relief * 0.3;
+          const tiltY = (rng() - 0.5) * 0.045;
           // lower courses + the top of the run are the mossiest blocks
           const mossy = y0 < COURSE * 1.2 ? rng() < 0.34 : y0 > courseTop - 0.6 ? rng() < 0.5 : rng() < 0.06;
           const key = mossy ? 'mossStone' : rng() < 0.9 ? 'ruinStone' : 'ruinStoneDark';
-          block(ctx, add, key, xc + jitterX, yc, rz + jitterZ, bw - 0.026, h, d, { rz: tiltZ, ry: tiltY });
+          block(ctx, add, key, xc + jitterX, yc, rz + jitterZ, bw + 0.016, h, d, {
+            rz: tiltZ,
+            ry: tiltY,
+            broken: rng() < 0.16 ? 1 : 0,
+          });
           blockCount++;
           // a stone that has slipped proud of the course (deep relief shadow)
           if (rng() < 0.03 && y0 > 0.3 && y0 < courseTop - 0.45) {
@@ -419,7 +464,7 @@ function buildRuinWall(ctx, item, preview, index) {
   ];
   for (let v = 0; v < vines.length; v++) {
     const pts = vines[v].map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
-    add(v < 2 ? 'woodDark' : 'barkMoss', tubeGeo(pts, 0.022, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }));
+    add('barkMoss', tubeGeo(pts, 0.015, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }));
     // leaf cards along the strand
     for (let k = 1; k < vines[v].length; k++) {
       const [px, py, pz] = vines[v][k];
@@ -502,6 +547,26 @@ function buildRuinWall(ctx, item, preview, index) {
     const lz = (rng() < 0.5 ? -1 : 1) * (0.3 + rng() * 0.2);
     add('leafLitter', plateGeo(0.4 + rng() * 0.3, 0.012, 0.3 + rng() * 0.22, { bevel: 0.004, tile: 1.6 }),
       lx, 0.008, lz, 0, rng() * Math.PI, 0);
+  }
+
+  // ------------------------------------------------------- crack / hole fillers
+  // Every big opening (breach, dropped stones, torn crest) gets rubble, damp soil
+  // and moss piled into it, so the dark backing behind never reads as a black hole
+  // (critic P1: "pure black triangular wedges").
+  const fillSpots = [
+    [1.98, 0.34, -0.34, 0.26], [2.16, 0.6, 0.22, 0.3], [2.32, 0.16, -0.1, 0.22],
+    [1.7, 0.46, 0.3, 0.2], [0.92, 0.2, -0.4, 0.19], [-1.42, 0.2, 0.34, 0.18],
+    [0.4, 0.15, 0.22, 0.17], [-2.24, 0.28, -0.3, 0.16], [-0.6, 0.62, -0.34, 0.15],
+  ];
+  for (const [gx, gy, gz, gr] of fillSpots) {
+    const fSeed = Math.floor(hash01(gx * 91 + gz * 17 + gy * 43, 63) * 1e6) + 3;
+    block(ctx, add, hash01(fSeed, 64) < 0.42 ? 'mossStone' : hash01(fSeed, 65) < 0.5 ? 'ruinStone' : 'ruinStoneDark',
+      gx, gy, gz, gr * 1.5, gr * 1.1, gr * 1.2,
+      { rz: (hash01(fSeed, 66) - 0.5) * 0.9, ry: hash01(fSeed, 67) * 2.2, rx: (hash01(fSeed, 68) - 0.5) * 0.7 });
+  }
+  for (let i = 0; i < 3; i++) {
+    add(i ? 'mud' : 'leafLitter', plateGeo(0.26 + rng() * 0.2, 0.02, 0.2, { bevel: 0.004, tile: 1.4 }),
+      1.55 + rng() * 0.85, 0.3 + rng() * 0.34, (rng() - 0.5) * 0.5, (rng() - 0.5) * 0.5, rng() * 3, 0);
   }
 
   void preview;

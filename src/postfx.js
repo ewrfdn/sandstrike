@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -8,20 +8,121 @@ import { clamp, damp } from './utils.js';
 
 /**
  * Per-tier post-processing budget. `samples` is the MSAA sample count of the
- * HDR target, `bloom` the UnrealBloom strength (0 = no bloom pass at all) and
- * `grain` the film-grain amount.
+ * HDR target, `bloom` the UnrealBloom strength (0 = no bloom pass at all),
+ * `grain` the film-grain amount and `rays` the volumetric sun-shaft strength
+ * (0 skips the pass entirely on the cheap tiers).
  */
 const QUALITY_PRESETS = {
-  lowest: { samples: 0, bloom: 0, grain: 0.02 },
-  low: { samples: 2, bloom: 0.18, grain: 0.024 },
-  medium: { samples: 2, bloom: 0.28, grain: 0.028 },
-  high: { samples: 4, bloom: 0.4, grain: 0.035 },
-  ultra: { samples: 4, bloom: 0.5, grain: 0.035 },
+  lowest: { samples: 0, bloom: 0, grain: 0.02, rays: 0 },
+  low: { samples: 2, bloom: 0.16, grain: 0.02, rays: 0 },
+  medium: { samples: 2, bloom: 0.13, grain: 0.02, rays: 0 },
+  high: { samples: 4, bloom: 0.16, grain: 0.018, rays: 0 },
+  ultra: { samples: 4, bloom: 0.18, grain: 0.018, rays: 0 },
 };
 const normalizeQuality = (value) => (QUALITY_PRESETS[value] ? value : 'high');
 
 /**
- * Cinematic post stack: HDR MSAA render -> bloom -> filmic grade/lens -> output.
+ * NaN/Inf guard inserted before the bloom chain. The UnrealBloom mip chain is
+ * built with 13-tap gaussian blurs, so a single NaN/Inf HDR texel (a pow() or
+ * division blowing up in a single sky/water fragment) smears into large blocky
+ * black regions across the frame. Sanitising here keeps one bad fragment from
+ * taking out a quarter of the screen.
+ */
+const SanitizeShader = {
+  name: 'SanitizeShader',
+  uniforms: { tDiffuse: { value: null }, uClamp: { value: 64 } },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tDiffuse;
+    uniform float uClamp;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      if (any(isnan(c)) || any(isinf(c)) || any(lessThan(c, vec3(0.0)))) c = vec3(0.0);
+      c = min(c, vec3(uClamp));
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `,
+};
+
+/**
+ * Volumetric sun shafts ("god rays"): a radial blur of the bright HDR scene
+ * toward the projected sun position. Canopy gaps, water glitter and the sky
+ * around the sun feed it; darker geometry occludes the shaft, so it reads as
+ * light streaming through the jungle without a depth pre-pass. Cheap: 24 taps
+ * in one full-screen pass, disabled on the low tiers.
+ */
+const GodRaysShader = {
+  name: 'GodRaysShader',
+  uniforms: {
+    tDiffuse: { value: null },
+    uSun: { value: new THREE.Vector2(0.5, 0.55) },
+    uAspect: { value: 16 / 9 },
+    uIntensity: { value: 0.6 },
+    uSunVisible: { value: 0 },
+    uTime: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tDiffuse;
+    uniform vec2 uSun;
+    uniform float uAspect;
+    uniform float uIntensity;
+    uniform float uSunVisible;
+    uniform float uTime;
+
+    vec3 sampleScene(vec2 uv) {
+      return texture2D(tDiffuse, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+    }
+
+    void main() {
+      vec3 color = sampleScene(vUv);
+      if (uSunVisible < 0.001) { gl_FragColor = vec4(color, 1.0); return; }
+
+      const int STEPS = 24;
+      vec2 delta = (uSun - vUv) / float(STEPS);
+      vec2 uv = vUv;
+      float decay = 1.0;
+      vec3 accum = vec3(0.0);
+      float weight = 0.0;
+      for (int i = 0; i < STEPS; i++) {
+        uv += delta;
+        vec3 s = sampleScene(uv);
+        float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
+        // only genuinely bright pixels seed a shaft (sun disc, glitter, bright sky)
+        float seed = smoothstep(3.2, 7.5, luma);
+        // soften the sun's own halo so the rays do not form a hard star
+        float nearSun = smoothstep(1.25, 0.0, length((uv - uSun) * vec2(uAspect, 1.0)));
+        accum += s * seed * (1.0 - nearSun * 0.9) * decay;
+        weight += decay;
+        decay *= 0.935;
+      }
+      vec3 rays = accum / max(weight, 1e-4);
+      // radial falloff: shafts fade away from the sun-side of the screen
+      float radial = smoothstep(1.1, 0.15, length((vUv - uSun) * vec2(uAspect, 1.0)));
+      color += rays * uIntensity * uSunVisible * (0.35 + 0.65 * radial);
+      gl_FragColor = vec4(color, 1.0);
+    }
+  `,
+};
+
+/**
+ * Cinematic post stack: HDR MSAA render -> bloom -> sun shafts -> filmic grade/lens -> output.
  * The grade pass runs in linear HDR space (before OutputPass tone maps + encodes).
  */
 const SandGradeShader = {
@@ -33,10 +134,10 @@ const SandGradeShader = {
     uDamage: { value: 0 },
     uLowHealth: { value: 0 },
     uVignette: { value: 1.0 },
-    uGrain: { value: 0.035 },
-    uAberration: { value: 0.85 },
-    uSaturation: { value: 1.08 },
-    uContrast: { value: 1.04 },
+    uGrain: { value: 0.02 },
+    uAberration: { value: 0.7 },
+    uSaturation: { value: 1.14 },
+    uContrast: { value: 1.07 },
     uExposureHint: { value: 1.0 },
   },
   vertexShader: /* glsl */ `
@@ -95,13 +196,15 @@ const SandGradeShader = {
 
       // filmic grade in linear space: teal-lifted shadows, warm highlights
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      vec3 shadowTint = vec3(0.88, 0.98, 1.06);
-      vec3 highTint = vec3(1.06, 1.01, 0.93);
+      vec3 shadowTint = vec3(0.86, 0.97, 1.08);
+      vec3 highTint = vec3(1.08, 1.02, 0.92);
       float highMask = smoothstep(0.10, 1.4, luma);
       color *= mix(shadowTint, highTint, highMask);
       color = mix(vec3(luma), color, uSaturation);
-      color = (color - 0.18 * uContrast) * uContrast + 0.18 * uContrast;
+      color = (color - 0.13) * uContrast + 0.13;
       color = max(color, vec3(0.0));
+      // lift the toe so shaded jungle reads as deep green, not dead black
+      color += vec3(0.0055, 0.0075, 0.0095) * (1.0 - smoothstep(0.0, 0.22, luma));
 
       // gentle highlight shoulder in linear space (ACES will finish the job)
       color = color / (1.0 + max(vec3(0.0), color - 1.6) * 0.12);
@@ -150,6 +253,10 @@ export class PostFX {
     this.lowHealth = 0;
     this._damageTarget = 0;
     this._time = 0;
+    this._sun = undefined;
+    this._sunDir = new THREE.Vector3(0.8, 0.26, 0.52).normalize();
+    this._camDir = new THREE.Vector3();
+    this._sunPoint = new THREE.Vector3();
     this._build();
   }
 
@@ -178,16 +285,28 @@ export class PostFX {
     composer.addPass(renderPass);
 
     if (preset.bloom > 0) {
+      this.sanitize = new ShaderPass(SanitizeShader);
+      composer.addPass(this.sanitize);
       this.bloom = new UnrealBloomPass(
         new THREE.Vector2(size.x, size.y),
         preset.bloom,
         0.58,
-        0.95
+        2.0
       );
       composer.addPass(this.bloom);
     } else {
       // LOWEST: skip the bloom mip chain entirely (largest single post-FX cost).
+      this.sanitize = null;
       this.bloom = null;
+    }
+
+    if (preset.rays > 0) {
+      this.rays = new ShaderPass(GodRaysShader);
+      this.rays.uniforms.uIntensity.value = preset.rays;
+      this.rays.uniforms.uAspect.value = Math.max(1e-3, size.x / Math.max(1, size.y));
+      composer.addPass(this.rays);
+    } else {
+      this.rays = null;
     }
 
     this.grade = new ShaderPass(SandGradeShader);
@@ -226,6 +345,7 @@ export class PostFX {
     );
     this._size?.set(width, height);
     this._pixelRatio = pixelRatio;
+    if (this.rays) this.rays.uniforms.uAspect.value = Math.max(1e-3, width / Math.max(1, height));
   }
 
   /** strength 0..1 (screen flash, red bleed) */
@@ -250,6 +370,38 @@ export class PostFX {
       u.uVignette.value = 1.0;
       u.uGrain.value = (QUALITY_PRESETS[this.quality] || QUALITY_PRESETS.high).grain;
     }
+    if (this.rays) this._updateSunShafts();
+  }
+
+  /** Project the scene's sun into screen space and fade sun shafts by visibility. */
+  _updateSunShafts() {
+    if (this._sun === undefined) {
+      this._sun = this.scene?.getObjectByName?.('sun') ?? null;
+    }
+    const sun = this._sun;
+    if (!sun) {
+      this.rays.uniforms.uSunVisible.value = 0;
+      return;
+    }
+    const target = sun.target;
+    this._sunDir.copy(sun.position);
+    if (target) this._sunDir.sub(target.position);
+    if (this._sunDir.lengthSq() < 1e-8) this._sunDir.set(0.8, 0.26, 0.52);
+    this._sunDir.normalize();
+    this.camera.getWorldDirection(this._camDir);
+    const facing = this._camDir.dot(this._sunDir);
+    if (facing <= -0.15) {
+      this.rays.uniforms.uSunVisible.value = 0;
+      return;
+    }
+    this._sunPoint.copy(this._sunDir).multiplyScalar(420).add(this.camera.position);
+    this._sunPoint.project(this.camera);
+    this.rays.uniforms.uSun.value.set(this._sunPoint.x * 0.5 + 0.5, this._sunPoint.y * 0.5 + 0.5);
+    // 1 near the screen, fading out past the frame edge; gated by facing
+    const edge = Math.max(Math.abs(this._sunPoint.x), Math.abs(this._sunPoint.y));
+    const onScreen = 1 - THREE.MathUtils.smoothstep(edge, 1.0, 2.1);
+    const facingFade = THREE.MathUtils.smoothstep(facing, -0.15, 0.25);
+    this.rays.uniforms.uSunVisible.value = clamp(onScreen * facingFade, 0, 1);
   }
 
   render(dt) {

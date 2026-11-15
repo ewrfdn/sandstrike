@@ -218,16 +218,17 @@ function addFrond(parts, rng, x, y, z, yaw, {
 
 /** The rosette of ground fronds fanning out of the clump centre. */
 function addRosette(parts, rng, count, mul, qs) {
-  const n = Math.max(4, Math.round(count * qs));
+  const n = Math.max(5, Math.round(count * qs));
   for (let i = 0; i < n; i++) {
     const p = n > 1 ? i / (n - 1) : 0; // 0 = outer flat, 1 = centre upright
     const yaw = (i / n) * TAU * 1.03 + (rng() - 0.5) * 0.4 + 0.2;
-    const th0 = 0.5 + 0.6 * p + (rng() - 0.5) * 0.16;
-    const k = 1.05 + 0.45 * p + (rng() - 0.5) * 0.14;
+    // outer fronds sit lower and arch further over; a few droop below the horizon line
+    const th0 = (p < 0.2 ? 0.34 : 0.5) + 0.6 * p + (rng() - 0.5) * 0.2;
+    const k = 1.05 + 0.45 * p + (rng() - 0.5) * 0.18;
     // smaller cards packed denser: large sparsely-placed fronds read as stacked plates
-    const len = (0.58 + 0.44 * (1 - p) + rng() * 0.12) * mul * 0.76;
+    const len = (0.56 + 0.46 * (1 - p) + rng() * 0.16) * mul * 0.76;
     // the atlas 'fern' cell paints the pinnate frond inside a ~55% tall band
-    const width = (0.59 + 0.06 * p) * (0.9 + rng() * 0.2);
+    const width = (0.57 + 0.1 * p) * (0.86 + rng() * 0.28);
     const y = 0.09 + 0.05 * p;
     // the painted frond already carries a rachis, so only the outer fronds get a
     // geometric one (silhouette read); this is what frees the triangle budget for
@@ -238,14 +239,14 @@ function addRosette(parts, rng, count, mul, qs) {
     });
   }
   // inner ring of young upright fronds: the lush "crown" of the rosette
-  const inner = Math.max(3, Math.round(count * 0.34 * qs));
+  const inner = Math.max(4, Math.round(count * 0.4 * qs));
   for (let i = 0; i < inner; i++) {
     const yaw = (i / inner) * TAU + rng() * 0.5;
     addFrond(parts, rng, Math.cos(yaw) * 0.05, 0.15, -Math.sin(yaw) * 0.05, yaw, {
-      len: (0.32 + rng() * 0.16) * mul * 0.7,
+      len: (0.3 + rng() * 0.2) * mul * 0.7,
       width: 0.38,
-      th0: 1.0 + rng() * 0.25,
-      k: 0.8 + rng() * 0.24,
+      th0: 1.0 + rng() * 0.3,
+      k: 0.8 + rng() * 0.3,
       dark: i % 4 === 0,
       segs: 3,
       cols: 3,
@@ -256,14 +257,14 @@ function addRosette(parts, rng, count, mul, qs) {
   // a low ring of small "filler" fronds right at the soil line, so the rosette has a
   // soft edge instead of a visible row of card bases. Kept shallow-arched: a steeply
   // drooping card rooted at ground level would punch 15 cm below the soil plane.
-  const skirt = Math.max(4, Math.round(10 * qs));
+  const skirt = Math.max(5, Math.round(13 * qs));
   for (let i = 0; i < skirt; i++) {
     const yaw = (i / skirt) * TAU + rng() * 0.6;
     addFrond(parts, rng, Math.cos(yaw) * 0.1, 0.15, -Math.sin(yaw) * 0.1, yaw, {
-      len: 0.26 + rng() * 0.13,
-      width: 0.3 + rng() * 0.08,
-      th0: 0.34 + rng() * 0.24,
-      k: 0.85 + rng() * 0.3,
+      len: 0.24 + rng() * 0.17,
+      width: 0.28 + rng() * 0.12,
+      th0: 0.3 + rng() * 0.3,
+      k: 0.85 + rng() * 0.34,
       segs: 2,
       cols: 3,
       rachis: false,
@@ -275,29 +276,29 @@ function addRosette(parts, rng, count, mul, qs) {
 
 /** Understory mix between the fronds: canopy twig cards + low grass cover. */
 function addUnderstory(parts, rng, qs) {
-  const n = Math.max(6, Math.round(40 * qs));
+  const n = Math.max(7, Math.round(48 * qs));
   for (let i = 0; i < n; i++) {
     const a = rng() * TAU;
-    const rr = 0.12 + rng() * 0.62;
-    const y = 0.12 + rng() * 0.42;
+    const rr = 0.12 + rng() * 0.66;
+    const y = 0.12 + rng() * 0.46;
     const nrm = [Math.cos(a) * 0.7, 0.7 + rng() * 0.7, -Math.sin(a) * 0.7];
     canopyAt(rng() < 0.34 ? parts.canopyDark : parts.canopy, rng, Math.cos(a) * rr, y, -Math.sin(a) * rr, nrm,
-      0.2 + rng() * 0.16, { cell: rng() < 0.6 ? 'spray' : 'sprig' });
+      0.19 + rng() * 0.17, { cell: rng() < 0.6 ? 'spray' : 'sprig' });
   }
   // young pale flush: a few bright cards in the middle of the rosette
-  const np = Math.max(2, Math.round(8 * qs));
+  const np = Math.max(3, Math.round(10 * qs));
   for (let i = 0; i < np; i++) {
     const a = rng() * TAU;
-    const rr = rng() * 0.2;
-    canopyAt(parts.canopyPale, rng, Math.cos(a) * rr, 0.22 + rng() * 0.16, -Math.sin(a) * rr,
-      [Math.cos(a) * 0.4, 1.2, -Math.sin(a) * 0.4], 0.16 + rng() * 0.1, { cell: 'pale', pale: true });
+    const rr = rng() * 0.22;
+    canopyAt(parts.canopyPale, rng, Math.cos(a) * rr, 0.22 + rng() * 0.18, -Math.sin(a) * rr,
+      [Math.cos(a) * 0.4, 1.2, -Math.sin(a) * 0.4], 0.15 + rng() * 0.11, { cell: 'pale', pale: true });
   }
   // low ground cover at the foot of the clump
-  const ng = Math.max(3, Math.round(7 * qs));
+  const ng = Math.max(4, Math.round(9 * qs));
   for (let i = 0; i < ng; i++) {
     const a = (i / ng) * TAU + rng() * 0.9;
-    const rr = 0.24 + rng() * 0.36;
-    push(parts.grass, grassQuad(0.3 + rng() * 0.14, 0.2 + rng() * 0.12, i === 0 ? 'cover' : 'tuft', {
+    const rr = 0.24 + rng() * 0.4;
+    push(parts.grass, grassQuad(0.28 + rng() * 0.18, 0.2 + rng() * 0.14, i === 0 ? 'cover' : 'tuft', {
       bend: 0.02 + rng() * 0.02, lean: (rng() - 0.5) * 0.04,
     }), matrixFor(Math.cos(a) * rr, -0.02, Math.sin(a) * rr, 0, rng() * TAU, 0));
   }
@@ -335,7 +336,7 @@ function addTreeFern(parts, rng, x, z, yaw, hi, qs) {
   knot.scale(1.4, 0.62, 1.4);
   push(parts.wood, knot, matrixFor(px(1), py(1), pz(1), 0, yaw, 0));
   // crown fronds: a full fountain, longer and flatter than a palm's
-  const crown = Math.max(6, Math.round((hi ? 16 : 10) * qs));
+  const crown = Math.max(7, Math.round((hi ? 18 : 11) * qs));
   for (let i = 0; i < crown; i++) {
     const a = (i / crown) * TAU + (rng() - 0.5) * 0.35 + yaw * 0.2;
     const young = 1 - Math.abs((i % 3) - 1) / 3;
@@ -393,7 +394,7 @@ function addFiddlehead(parts, rng, x, z, yaw, h, size) {
 
 /** Broadleaf weeds / saplings poking through the fern patch. */
 function addWeeds(parts, rng, mul, qs) {
-  const n = Math.max(2, Math.round(7 * qs));
+  const n = Math.max(3, Math.round(8 * qs));
   for (let i = 0; i < n; i++) {
     const yaw = rng() * TAU;
     const rr = 0.16 + rng() * 0.5;
@@ -411,14 +412,25 @@ function addWeeds(parts, rng, mul, qs) {
 }
 
 /** Wet soil mound + rotting leaf-litter plates under the rosette. */
-function addGroundMound(parts, rng) {
-  const mound = sphereGeo(0.5, { segW: 10, segH: 6, tile: 1.2 });
-  mound.scale(1, 0.065, 1);
+function addGroundMound(parts, rng, hi) {
+  // keeps the rosette welded to the floor without the hard dark decagon edge that read
+  // as a hole in the ground (ART PASS 3 round 2)
+  const mound = sphereGeo(0.4, { segW: 12, segH: 6, tile: 1.2 });
+  mound.scale(1, 0.045, 1);
   mound.computeVertexNormals();
-  push(parts.mud, planarUV(mound, 1.1), matrixFor(0, 0.005, 0, 0, 0.6, 0));
-  for (let i = 0; i < 6; i++) {
+  push(parts.mud, planarUV(mound, 1.1), matrixFor(0, 0.004, 0, 0, 0.6, 0));
+  // two moss/soil lumps so the mound edge is irregular (preview only: the map instances
+  // already sit in the procedural ground scatter)
+  for (let i = 0; hi && i < 2; i++) {
     const a = rng() * TAU;
-    const rr = 0.22 + rng() * 0.52;
+    const lump = sphereGeo(0.18 + rng() * 0.1, { segW: 8, segH: 5, tile: 1.0 });
+    lump.scale(1.15, 0.1, 0.9);
+    lump.computeVertexNormals();
+    push(parts.mud, planarUV(lump, 1.05), matrixFor(Math.cos(a) * 0.42, 0.004, Math.sin(a) * 0.42, 0, rng() * TAU, 0));
+  }
+  for (let i = 0; i < (hi ? 8 : 6); i++) {
+    const a = rng() * TAU;
+    const rr = 0.22 + rng() * 0.55;
     const geo = new THREE.PlaneGeometry(0.1 + rng() * 0.1, 0.055 + rng() * 0.04);
     const pos = geo.attributes.position;
     const uv = geo.attributes.uv;
@@ -435,13 +447,14 @@ function fernClumpGeometry(hi, rng, qs) {
   const parts = {
     wood: [], leaf: [], leafDark: [], canopy: [], canopyDark: [], canopyPale: [], grass: [], mud: [], litter: [],
   };
-  addGroundMound(parts, rng);
-  addRosette(parts, rng, hi ? 36 : 20, hi ? 1 : 0.9, qs);
+  addGroundMound(parts, rng, hi);
+  addRosette(parts, rng, hi ? 42 : 24, hi ? 1 : 0.9, qs);
   addUnderstory(parts, rng, qs);
   addTreeFern(parts, rng, 0.22, -0.16, 4.1, hi, qs);
   addFiddlehead(parts, rng, -0.26, 0.3, 0.7, 0.42, 0.18);
   addFiddlehead(parts, rng, 0.34, 0.22, 3.9, 0.32, 0.14);
-  if (qs > 0.45) addFiddlehead(parts, rng, 0.02, -0.36, 2.1, 0.38, 0.16);
+  addFiddlehead(parts, rng, 0.02, -0.36, 2.1, 0.38, 0.16);
+  if (qs > 0.45) addFiddlehead(parts, rng, -0.4, -0.12, 5.4, 0.28, 0.12);
   addWeeds(parts, rng, hi ? 1 : 0.9, qs);
   return {
     // barkMoss is a vertex-colour material: bake a height AO attribute into it.
@@ -452,7 +465,7 @@ function fernClumpGeometry(hi, rng, qs) {
     canopyDark: merge(parts.canopyDark),
     canopyPale: merge(parts.canopyPale),
     grass: merge(parts.grass),
-    mud: bakeVertexAO(merge(parts.mud), { ground: 0.8, floor: 0.58, noise: 0.1, seed: 17 }),
+    mud: bakeVertexAO(merge(parts.mud), { ground: 1.1, floor: 0.92, noise: 0.08, seed: 17 }),
     litter: bakeVertexAO(merge(parts.litter), { ground: 0.6, floor: 0.6, noise: 0.08, seed: 19 }),
   };
 }

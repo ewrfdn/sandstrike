@@ -16,6 +16,7 @@ import { matrixFor } from '../../core.js';
 import { makeRNG } from '../../../utils.js';
 import { cylGeo, emit, plateGeo, rockGeo, tubeGeo } from '../detail.js';
 import { leafQuad } from './leaf-atlas.js';
+import { hewnBlockGeo, applyMasonryTint } from './stone-detail.js';
 
 // ---------------------------------------------------------------------------
 // vertex-colour tinting
@@ -133,15 +134,26 @@ function hash01(n, salt = 0) {
   return v - Math.floor(v);
 }
 
-/** Bevelled ashlar block whose outer size is exactly w × h × d (m). */
+/** Irregular hewn ashlar block whose outer size is exactly w × h × d (m). */
 function block(add, key, x, y, z, w, h, d, opts = {}) {
-  const r1 = hash01(x * 9.1 + y * 4.3 + z * 6.7, 31);
-  const bevel = Math.min(0.008 + r1 * 0.012, w * 0.22, h * 0.22, d * 0.22);
-  const geo = plateGeo(w - 2 * bevel, h - 2 * bevel, d, { bevel, tile: TILE });
-  if (hash01(x * 3.3 + z * 5.1 + y * 1.7, 32) < 0.48) {
-    const uv = geo.attributes.uv;
+  const seed = Math.floor(hash01(x * 9.1 + y * 4.3 + z * 6.7, 31) * 1e6) + 1;
+  const r1 = hash01(seed, 3);
+  const bevel = Math.min(0.03 + r1 * 0.022, w * 0.24, h * 0.24, d * 0.24);
+  const geo = hewnBlockGeo(w, h, d, {
+    bevel,
+    seg: 2,
+    tile: TILE,
+    seed,
+    warp: 0.075 + hash01(seed, 4) * 0.065,
+    chip: 0.88,
+    rough: 0.0035,
+    broken: opts.broken || 0,
+  });
+  const uv = geo.attributes.uv;
+  if (hash01(seed, 32) < 0.5) {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
   }
+  applyMasonryTint(geo, { w, h, d, seed, base: opts.base || [1, 1, 1], moss: key === 'mossStone' ? 1 : 0.34 });
   add(key, geo, x, y, z, opts.rx || 0, opts.ry || 0, opts.rz || 0, {
     uvOffset: opts.uvOffset || [
       hash01(x * 13.1 + y * 7.7 + z * 2.3, 3),
@@ -195,8 +207,8 @@ function drum(add, key, x, y, z, h, rng, seed) {
   });
   // carved ring at the drum joint (kept within ±10 % of the shaft tone: a near-black
   // band read as tape wrapped round a pipe, see audit D-24)
-  add('ruinStoneDark', new THREE.TorusGeometry(r * 0.94, 0.025, 4, 12), x, y + h / 2 - 0.02, z,
-    Math.PI / 2, 0, 0);
+  add('ruinStone', new THREE.TorusGeometry(r * 0.94, 0.025, 4, 12), x, y + h / 2 - 0.02, z,
+    Math.PI / 2, 0, 0, { tint: [0.86, 0.84, 0.8] });
 }
 
 // ---------------------------------------------------------------------------
@@ -268,8 +280,8 @@ function buildRuinColumn(ctx, item, preview, index) {
   block(add, 'ruinStone', 0.1, topY + 0.4, 0.02, 0.36, 0.1, 0.34, { rz: 0.1, ry: 0.2 });
   block(add, 'mossStone', -0.16, topY + 0.46, -0.1, 0.2, 0.12, 0.18, { rz: -0.35, rx: 0.2 });
   block(add, 'ruinStoneDark', 0.24, topY + 0.47, 0.12, 0.16, 0.1, 0.14, { rz: 0.5 });
-  add('ruinStoneDark', new THREE.TorusGeometry(0.09, 0.022, 4, 8, Math.PI * 1.5),
-    -0.2, topY + 0.42, 0.14, 0, 0.4, 0.6);
+  add('ruinStone', new THREE.TorusGeometry(0.09, 0.022, 4, 8, Math.PI * 1.5),
+    -0.2, topY + 0.42, 0.14, 0, 0.4, 0.6, { tint: [0.9, 0.88, 0.84] });
 
   // ------------------------------------------------------------------- capital
   // The carved capital was knocked off and lies broken beside the plinth.
@@ -342,7 +354,7 @@ function buildRuinColumn(ctx, item, preview, index) {
       COL.base + 0.12 + t * (topY - COL.base + 0.3),
       Math.sin(t * 2.6 + 0.4) * (COL.r + 0.03)));
   }
-  add('barkMoss', tubeGeo(vpts, 0.022, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }));
+  add('mossStone', tubeGeo(vpts, 0.022, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }), 0, 0, 0, 0, 0, 0, { tint: [0.72, 0.8, 0.6] });
   for (let k = 1; k <= 5; k++) {
     const q = vpts[k];
     const leaf = leafQuad(0.16 + hash01(k, 40) * 0.1, 0.14, k % 2 ? 'vine' : 'broad', { bend: 0.02 });

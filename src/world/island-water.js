@@ -75,16 +75,23 @@ function buildPalette(ctx) {
   const shallow = vec3(sea.shallow, [0.10, 0.34, 0.32]);
   const deep = vec3(sea.deep, [0.02, 0.09, 0.13]);
   const sunDir = vec3(sky.sunDirection, [0.80, 0.26, 0.52]);
-  const horizon = vec3(sky.horizon, [0.74, 0.71, 0.66]);
-  const zenith = vec3(sky.zenith, [0.14, 0.40, 0.76]);
-  const dust = vec3(sky.dust, [0.46, 0.52, 0.56]);
-  const sunColor = vec3(sky.sunColor, [1.12, 0.94, 0.74]);
+  const horizon = vec3(sky.horizon, [0.20, 0.315, 0.40]);
+  const zenith = vec3(sky.zenith, [0.045, 0.135, 0.44]);
+  // ART PASS 3: the sea haze / fresnel reflection must use the *same* directional haze
+  // the sky dome draws, otherwise the horizon line splits into a white band (sky blue,
+  // sea white). These fall back to the sky.js default derivations when absent.
+  const horizonWarm = vec3(sky.horizonWarm, [0.62, 0.44, 0.26]);
+  const midSky = vec3(sky.midSky, [0.10, 0.30, 0.46]);
+  const sunColor = vec3(sky.sunColor, [2.0, 1.35, 0.80]);
   return {
     sun: new THREE.Vector3(sunDir[0], sunDir[1], sunDir[2]).normalize(),
     sunColor: new THREE.Vector3(sunColor[0], sunColor[1], sunColor[2]),
     horizon: new THREE.Vector3(horizon[0], horizon[1], horizon[2]),
+    horizonWarm: new THREE.Vector3(horizonWarm[0], horizonWarm[1], horizonWarm[2]),
+    midSky: new THREE.Vector3(midSky[0], midSky[1], midSky[2]),
     zenith: new THREE.Vector3(zenith[0], zenith[1], zenith[2]),
-    dust: new THREE.Vector3(dust[0], dust[1], dust[2]),
+    hazeGlow: num(sky.hazeGlow, 0.9),
+    sunHaloStrength: num(sky.sunHaloStrength, 1.0),
     // saturated tropical turquoise, derived from the map's sea palette
     shallow: new THREE.Vector3(
       shallow[0] * 0.35 + 0.052 * 0.65,
@@ -103,7 +110,10 @@ function buildPalette(ctx) {
 function createOceanUniforms(ctx, profile, tier, capture) {
   const palette = buildPalette(ctx);
   const env = ctx.data?.environment ?? {};
-  const fogDensity = clamp(num(env.fog?.density, 0.0076), 0.0004, 0.05);
+  // The sea is self-drawn, so it gets its own (slightly softer) aerial-perspective curve
+  // than the material fog: the mid-field lagoon must stay saturated turquoise out to
+  // ~150 m, while the horizon still dissolves into the same sky colour by the far plane.
+  const fogDensity = clamp(num(env.fog?.density, 0.0034) * 0.78, 0.0003, 0.05);
   const shore = shoreUniformValues(profile);
   const lutTexture = createShoreLutTexture(profile);
   const seabedTexture = capture?.texture ?? createFallbackSeabedTexture();
@@ -122,8 +132,11 @@ function createOceanUniforms(ctx, profile, tier, capture) {
     uSunDir: { value: palette.sun },
     uSunColor: { value: palette.sunColor },
     uHorizon: { value: palette.horizon },
+    uHorizonWarm: { value: palette.horizonWarm },
+    uMidSky: { value: palette.midSky },
     uZenith: { value: palette.zenith },
-    uDust: { value: palette.dust },
+    uHazeGlow: { value: palette.hazeGlow },
+    uSunHaloStrength: { value: palette.sunHaloStrength },
     uFogDensity: { value: fogDensity },
     // water body
     uShallow: { value: palette.shallow },

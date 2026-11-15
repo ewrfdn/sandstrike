@@ -25,6 +25,17 @@ import {
 import { makeRNG } from '../../../utils.js';
 import { cylGeo, sphereGeo } from '../detail.js';
 import { leafCellUV, canopyQuad } from './leaf-atlas.js';
+/** Warm, light soil tint. M.mud is a vertex-colour material: a neutral tint baked dark
+ *  turned the thin soil mounds under props into hard-edged black discs (scatter review).
+ *  These tints keep the soil warm brown even where the bake floor is high. */
+function soilTint(geo) {
+  const n = geo.attributes.position.count;
+  const c = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { c[i * 3] = 1.055; c[i * 3 + 1] = 0.985; c[i * 3 + 2] = 0.9; }
+  geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return geo;
+}
+
 
 export const meta = { id: 'bamboo-clump', kind: 'world', group: 'flora', label: '竹丛 · BAMBOO CLUMP' };
 
@@ -401,8 +412,9 @@ function addFallenCulm(parts, rng, x, z, yaw, len) {
 
 /** Wet leaf-litter floor + a few bamboo shoots pushing up. */
 function addGround(parts, rng, shoots) {
-  const mound = sphereGeo(0.62, { segW: 10, segH: 6, tile: 1.2 });
-  mound.scale(1.05, 0.05, 1.05);
+  // small, gently domed soil apron (was a big flat pancake with a dark rim)
+  const mound = sphereGeo(0.5, { segW: 10, segH: 6, tile: 1.2 });
+  mound.scale(0.92, 0.075, 0.92);
   mound.computeVertexNormals();
   // planar world-XZ UVs: the old sphere UVs stretched the leaf-litter map into stripes
   push(parts.mud, planarUV(mound, 1.25), matrixFor(0, 0.005, 0, 0, 0.3, 0));
@@ -485,7 +497,7 @@ function bambooClumpGeometry(hi, rng, qs) {
     dry: merge(parts.dry),
     // driftWood is a vertex-colour material: bake the AO attribute for it
     dead: bakeVertexAO(merge(parts.dead), { ground: 1.2, floor: 0.6, noise: 0.07, seed: 23 }),
-    mud: bakeVertexAO(merge(parts.mud), { ground: 0.8, floor: 0.58, noise: 0.1, seed: 29 }),
+    mud: bakeVertexAO(soilTint(merge(parts.mud)), { ground: 1.18, floor: 0.93, noise: 0.08, seed: 29 }),
     litter: bakeVertexAO(merge(parts.litter), { ground: 0.6, floor: 0.6, noise: 0.08, seed: 31 }),
   };
 }

@@ -206,68 +206,86 @@ function strawStalk(len, width, { th0 = 0.4, k = 1.0, segs = 4 } = {}) {
 // tuft builder
 // ---------------------------------------------------------------------------
 
-/** The three crossed layers of ground-cover cards that make the tuft. */
-function addCoverLayers(parts, rng, qs) {
+/** The three crossed layers of ground-cover cards that make the tuft.
+ *  `hi` is the stage/preview build: the map instances keep a slightly leaner card
+ *  count so the ~280 placed tufts stay cheap (the procedural ground scatter adds the
+ *  rest of the density). */
+function addCoverLayers(parts, rng, qs, hi) {
   // --- inner layer: short dense tufts, roots all around the crown
-  const inner = Math.max(6, Math.round(34 * qs));
+  const inner = Math.max(7, Math.round((hi ? 40 : 36) * qs));
   for (let i = 0; i < inner; i++) {
     const a = (i / inner) * TAU + rng() * 0.7;
-    const rr = rng() * 0.12;
+    const rr = Math.pow(rng(), 0.62) * 0.13;
     standCard(parts, rng, Math.cos(a) * rr, Math.sin(a) * rr, a + (rng() - 0.5) * 0.8, {
-      w: 0.3 + rng() * 0.16,
-      h: 0.32 + rng() * 0.26,
+      w: 0.3 + rng() * 0.18,
+      h: 0.3 + rng() * 0.28,
       cell: 'tuft',
-      tilt: (rng() - 0.5) * 0.22,
+      tilt: (rng() - 0.5) * 0.24,
       sink: 0.025 + rng() * 0.01,
     });
   }
   // --- mid layer: tall fine blades pushing above the mass
-  const mid = Math.max(4, Math.round(20 * qs));
+  const mid = Math.max(5, Math.round((hi ? 24 : 22) * qs));
   for (let i = 0; i < mid; i++) {
     const a = (i / mid) * TAU * 1.07 + rng() * 0.6;
-    const rr = rng() * 0.16;
+    const rr = Math.pow(rng(), 0.7) * 0.17;
     standCard(parts, rng, Math.cos(a) * rr, Math.sin(a) * rr, a + (rng() - 0.5) * 0.5, {
-      w: 0.26 + rng() * 0.14,
-      h: 0.6 + rng() * 0.34,
+      w: 0.24 + rng() * 0.16,
+      h: 0.58 + rng() * 0.38,
       cell: 'tuftTall',
-      tilt: (rng() - 0.5) * 0.16,
+      tilt: (rng() - 0.5) * 0.18,
+      sink: 0.03,
+    });
+  }
+  // --- hero blades: a sparse outer ring of the tallest cards, leaning out of the mass
+  //     (this is what gives the clump a ragged, natural silhouette instead of a dome)
+  const hero = Math.max(4, Math.round((hi ? 9 : 4) * qs));
+  for (let i = 0; i < hero; i++) {
+    const a = (i / hero) * TAU + rng() * 0.9;
+    const rr = 0.14 + rng() * 0.16;
+    standCard(parts, rng, Math.cos(a) * rr, Math.sin(a) * rr, a + (rng() - 0.5) * 0.6, {
+      w: 0.3 + rng() * 0.14,
+      h: 0.62 + rng() * 0.3,
+      cell: 'tuft',
+      tilt: 0.16 + rng() * 0.2,
       sink: 0.03,
     });
   }
   // --- outer layer: dry straw cards pressed against the rim
-  const dry = Math.max(3, Math.round(9 * qs));
+  const dry = Math.max(4, Math.round((hi ? 12 : 10) * qs));
   for (let i = 0; i < dry; i++) {
     const a = (i / dry) * TAU + rng() * 0.8;
-    const rr = 0.16 + rng() * 0.14;
+    const rr = 0.16 + rng() * 0.16;
     standCard(parts, rng, Math.cos(a) * rr, Math.sin(a) * rr, a + (rng() - 0.5) * 1.0, {
-      w: 0.28 + rng() * 0.12,
-      h: 0.28 + rng() * 0.2,
+      w: 0.28 + rng() * 0.14,
+      h: 0.28 + rng() * 0.22,
       cell: 'tuftDry',
-      tilt: (rng() - 0.5) * 0.4,
+      tilt: (rng() - 0.5) * 0.44,
       sink: 0.025,
     });
   }
-  // --- ground transition: low moss/round-leaf cards lying at the foot
-  const cover = Math.max(2, Math.round(5 * qs));
+  // --- ground transition: low moss/round-leaf cards lying at the foot, plus a few
+  //     near-horizontal ones that blend the tuft into the litter instead of a hard edge
+  const cover = Math.max(3, Math.round((hi ? 8 : 6) * qs));
   for (let i = 0; i < cover; i++) {
     const a = (i / cover) * TAU + rng() * 1.1;
-    const rr = 0.18 + rng() * 0.2;
+    const rr = 0.18 + rng() * 0.24;
     standCard(parts, rng, Math.cos(a) * rr, Math.sin(a) * rr, a, {
-      w: 0.3 + rng() * 0.14,
-      h: 0.24 + rng() * 0.1,
+      w: 0.3 + rng() * 0.16,
+      h: 0.22 + rng() * 0.12,
       cell: 'cover',
-      tilt: (rng() - 0.5) * 0.3,
+      tilt: (rng() - 0.5) * 0.36,
       sink: 0.03,
     });
   }
   // --- foreground detail: a few old single blades poking out of the mass
-  const detail = Math.max(3, Math.round(10 * qs));
+  const detail = Math.max(4, Math.round((hi ? 12 : 11) * qs));
   for (let i = 0; i < detail; i++) {
     const yaw = rng() * TAU;
     const lean = rng();
-    push(parts.bladeDark, bladeCard(0.34 + rng() * 0.16, 0.06 + rng() * 0.03, rng() < 0.5 ? 'broad' : 'fern', {
+    push(parts.bladeDark, bladeCard(0.32 + rng() * 0.2, 0.06 + rng() * 0.03, rng() < 0.5 ? 'broad' : 'fern', {
       th0: 1.3 - 0.55 * lean, k: 0.45 + 0.75 * lean, segs: 4, cols: 2,
-    }), matrixFor(Math.cos(yaw) * 0.04, 0.0, -Math.sin(yaw) * 0.04, 0, yaw, 0));
+    }), matrixFor(Math.cos(yaw) * 0.05, 0.0, -Math.sin(yaw) * 0.05, 0, yaw, 0));
   }
 }
 
@@ -331,16 +349,27 @@ function addDeadBlades(parts, rng, count) {
 }
 
 /** Wet soil mound + a few dead leaves at the base. */
-function addGround(parts, rng) {
-  const mound = sphereGeo(0.26, { segW: 10, segH: 6, tile: 1.0 });
-  mound.scale(1, 0.1, 1);
+function addGround(parts, rng, hi) {
+  // Low *warm* soil collar, not a black disc: the mound is small, sits low, and its
+  // vertex AO is kept bright (ART PASS 3 round 2: dark flat mounds read as holes in the
+  // ground from a standing camera).
+  const mound = sphereGeo(0.23, { segW: 10, segH: 6, tile: 1.0 });
+  mound.scale(1, 0.075, 1);
   mound.computeVertexNormals();
-  push(parts.mud, planarUV(mound, 0.85), matrixFor(0, 0.005, 0, 0, 0.4, 0));
+  push(parts.mud, planarUV(mound, 0.85), matrixFor(0, 0.004, 0, 0, 0.4, 0));
+  // a low moss lump off to one side so the mound is not a perfect disc (preview only:
+  // the map instances already sit in a scatter of moss patches)
+  if (hi) {
+    const moss = sphereGeo(0.13, { segW: 8, segH: 5, tile: 0.9 });
+    moss.scale(1.2, 0.14, 0.9);
+    moss.computeVertexNormals();
+    push(parts.mud, planarUV(moss, 0.85), matrixFor(0.16, 0.004, -0.1, 0, rng() * TAU, 0));
+  }
   // a couple of spent leaf scraps pressed into the mound (kept on the mound top, and
   // tilted so the rim sinks into the soil instead of hovering above it)
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < (hi ? 6 : 4); i++) {
     const a = rng() * TAU;
-    const rr = 0.1 + rng() * 0.12;
+    const rr = 0.08 + rng() * 0.14;
     const g = new THREE.PlaneGeometry(0.08 + rng() * 0.05, 0.04 + rng() * 0.02);
     const uv = g.attributes.uv;
     for (let v = 0; v < uv.count; v++) uv.setXY(v, uv.getX(v) * 0.12, uv.getY(v) * 0.08);
@@ -354,11 +383,11 @@ function addGround(parts, rng) {
 
 function grassTuftGeometry(hi, rng, qs) {
   const parts = { blade: [], bladeDark: [], weed: [], dead: [], rice: [], mud: [], litter: [] };
-  addCoverLayers(parts, rng, qs);
-  addSeedStalks(parts, rng, hi ? 4 : 3);
-  addWeeds(parts, rng, hi ? 4 : 2);
-  addDeadBlades(parts, rng, hi ? 8 : 5);
-  addGround(parts, rng);
+  addCoverLayers(parts, rng, qs, hi);
+  addSeedStalks(parts, rng, hi ? 5 : 3);
+  addWeeds(parts, rng, hi ? 5 : 2);
+  addDeadBlades(parts, rng, hi ? 10 : 6);
+  addGround(parts, rng, hi);
   return {
     // mud / leafLitter are vertex-colour materials: bake height AO for them
     blade: merge(parts.blade),
@@ -366,7 +395,7 @@ function grassTuftGeometry(hi, rng, qs) {
     weed: merge(parts.weed),
     dead: merge(parts.dead),
     rice: merge(parts.rice),
-    mud: bakeVertexAO(merge(parts.mud), { ground: 0.4, floor: 0.58, noise: 0.1, seed: 73 }),
+    mud: bakeVertexAO(merge(parts.mud), { ground: 1.0, floor: 0.9, noise: 0.08, seed: 73 }),
     litter: bakeVertexAO(merge(parts.litter), { ground: 0.3, floor: 0.6, noise: 0.08, seed: 79 }),
   };
 }

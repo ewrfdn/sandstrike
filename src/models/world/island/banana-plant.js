@@ -367,8 +367,8 @@ function deadLeafGeo(len, width) {
 
 /** Wet leaf-litter mound the clump grows out of. */
 function addGroundMound(parts, rng) {
-  const mound = sphereGeo(0.58, { segW: 10, segH: 6, tile: 1.4 });
-  mound.scale(1, 0.06, 0.92);
+  const mound = sphereGeo(0.44, { segW: 12, segH: 6, tile: 1.4 });
+  mound.scale(1, 0.04, 0.92);
   mound.computeVertexNormals();
   // planar world-XZ UVs: the old sphere UVs smeared the litter map into "tiger stripes"
   push(parts.mud, planarUV(mound, 1.2), matrixFor(0, 0.005, 0, 0, 0.4, 0));
@@ -381,10 +381,10 @@ function addGroundMound(parts, rng) {
   }
   // brown banana leaves rotting on the ground around the clump (sunk into the soil so
   // they read as debris, not as floating cards)
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 10; i++) {
     const a = rng() * TAU;
-    const rr = 0.45 + rng() * 0.55;
-    push(parts.litter, deadLeafGeo(0.22 + rng() * 0.14, 0.09 + rng() * 0.05),
+    const rr = 0.42 + rng() * 0.6;
+    push(parts.litter, deadLeafGeo(0.2 + rng() * 0.16, 0.08 + rng() * 0.06),
       matrixFor(Math.cos(a) * rr, 0.005 + rng() * 0.005, Math.sin(a) * rr, 0, rng() * TAU, 0));
   }
 }
@@ -414,7 +414,7 @@ function bananaClumpGeometry(hi, rng, qs) {
         { x: -0.3, z: 0.1, h: 1.6, lean: 0.11, yaw: 0.6, rBase: 0.105, segs: 3 },
       ];
 
-  const leafCount = hi ? 9 : 6;
+  const leafCount = hi ? 10 : 7;
   const built = stems.map((spec, si) => {
     const stem = addPseudostem(parts, spec);
     for (let i = 0; i < leafCount; i++) {
@@ -452,7 +452,7 @@ function bananaClumpGeometry(hi, rng, qs) {
     }
     // one or two dry leaves slumped against the pseudostem, plus a skirt of brown
     // dead leaves at the base (the yellowing old foliage a banana clump always has)
-    if (hi || si === 0) {
+    if (hi || si < 2) {
       addLeaf(parts, spec.yaw + 3.1, stem.cx(0.55), stem.cy(0.55), stem.cz(0.55), {
         len: 0.78, width: 0.62, th0: -0.15, k: 0.95, roll: 0.1, dark: true, segs: 4, cols: 3, fold: 0.26,
       });
@@ -462,6 +462,11 @@ function bananaClumpGeometry(hi, rng, qs) {
       canopyCard(parts, rng, stem.cx(0.2) + Math.cos(spec.yaw + 5.1) * 0.14,
         stem.cy(0.2) + 0.04, stem.cz(0.2) - Math.sin(spec.yaw + 5.1) * 0.14,
         spec.yaw + 5.1, { size: 0.28 + rng() * 0.1, cell: 'dry', tilt: -0.75 - rng() * 0.4 });
+      if (hi) {
+        canopyCard(parts, rng, stem.cx(0.12) + Math.cos(spec.yaw + 0.4) * 0.18,
+          stem.cy(0.12) + 0.03, stem.cz(0.12) - Math.sin(spec.yaw + 0.4) * 0.18,
+          spec.yaw + 0.4, { size: 0.3 + rng() * 0.1, cell: 'dry', tilt: -0.95 - rng() * 0.35 });
+      }
     }
     return stem;
   });
@@ -471,7 +476,8 @@ function bananaClumpGeometry(hi, rng, qs) {
 
   // young suckers
   addSucker(parts, rng, -0.5, -0.36, 1.1, 0.62);
-  if (hi) addSucker(parts, rng, 0.52, -0.1, 4.4, 0.48);
+  addSucker(parts, rng, 0.52, -0.1, 4.4, 0.48);
+  if (hi) addSucker(parts, rng, -0.12, 0.56, 2.9, 0.4);
 
   addGroundMound(parts, rng);
 
@@ -484,7 +490,7 @@ function bananaClumpGeometry(hi, rng, qs) {
     canopyDark: merge(parts.canopyDark),
     canopyPale: merge(parts.canopyPale),
     fruit: merge(parts.fruit),
-    mud: bakeVertexAO(merge(parts.mud), { ground: 0.9, floor: 0.55, noise: 0.1, seed: 3 }),
+    mud: bakeVertexAO(merge(parts.mud), { ground: 1.15, floor: 0.92, noise: 0.08, seed: 3 }),
     litter: bakeVertexAO(merge(parts.litter), { ground: 0.6, floor: 0.62, noise: 0.08, seed: 5 }),
   };
 }

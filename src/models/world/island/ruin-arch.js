@@ -17,6 +17,7 @@ import { matrixFor } from '../../core.js';
 import { makeRNG } from '../../../utils.js';
 import { emit, plateGeo, rockGeo, tubeGeo } from '../detail.js';
 import { leafQuad } from './leaf-atlas.js';
+import { hewnBlockGeo, applyMasonryTint } from './stone-detail.js';
 
 // ---------------------------------------------------------------------------
 // vertex-colour tinting
@@ -144,17 +145,26 @@ function hash01(n, salt = 0) {
   return v - Math.floor(v);
 }
 
-/** Bevelled ashlar block whose outer size is exactly w × h × d (m). */
+/** Irregular hewn ashlar block whose outer size is exactly w × h × d (m). */
 function block(add, key, x, y, z, w, h, d, opts = {}) {
-  // per-stone masonry variation: randomised bevel width, texture rotation and UV
-  // offset so no two ashlar blocks wear the same moss patch the same way
-  const r1 = hash01(x * 9.1 + y * 4.3 + z * 6.7, 31);
-  const bevel = Math.min(0.008 + r1 * 0.012, w * 0.22, h * 0.22, d * 0.22);
-  const geo = plateGeo(w - 2 * bevel, h - 2 * bevel, d, { bevel, tile: TILE });
-  if (hash01(x * 3.3 + z * 5.1 + y * 1.7, 32) < 0.48) {
-    const uv = geo.attributes.uv;
+  const seed = Math.floor(hash01(x * 9.1 + y * 4.3 + z * 6.7, 31) * 1e6) + 1;
+  const r1 = hash01(seed, 3);
+  const bevel = Math.min(0.03 + r1 * 0.022, w * 0.24, h * 0.24, d * 0.24);
+  const geo = hewnBlockGeo(w, h, d, {
+    bevel,
+    seg: 2,
+    tile: TILE,
+    seed,
+    warp: 0.075 + hash01(seed, 4) * 0.065,
+    chip: 0.88,
+    rough: 0.0035,
+    broken: opts.broken || 0,
+  });
+  const uv = geo.attributes.uv;
+  if (hash01(seed, 32) < 0.5) {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
   }
+  applyMasonryTint(geo, { w, h, d, seed, base: opts.base || [1, 1, 1], moss: key === 'mossStone' ? 1 : 0.34 });
   add(key, geo, x, y, z, opts.rx || 0, opts.ry || 0, opts.rz || 0, {
     uvOffset: opts.uvOffset || [
       hash01(x * 13.1 + y * 7.7 + z * 2.3, 3),
@@ -278,7 +288,7 @@ function buildRuinArch(ctx, item, preview, index) {
     for (const sd of [-1, 1]) {
       block(add, c % 4 === 3 ? 'mossStone' : 'ruinStone',
         sd * (RADIUS + 0.11), yc, (rng() - 0.5) * 0.02,
-        0.24, jambCourseH - 0.02, 1.9, { rz: (rng() - 0.5) * 0.02 });
+        0.24, jambCourseH + 0.02, 1.9, { rz: (rng() - 0.5) * 0.02 });
     }
   }
 
@@ -303,14 +313,14 @@ function buildRuinArch(ctx, item, preview, index) {
       for (const [bx, bw] of [[xa, wA], [xb, wB]]) {
         const mossy = y0 < courseH * 1.5 ? rng() < 0.36 : rng() < 0.07;
         block(add, mossy ? 'mossStone' : rng() < 0.92 ? 'ruinStone' : 'ruinStoneDark',
-          bx, yc, zc + (rng() - 0.5) * 0.02, bw - 0.012, courseH - 0.026, 0.48,
+          bx, yc, zc + (rng() - 0.5) * 0.02, bw + 0.012, courseH + 0.022, 0.48,
           { rz: (rng() - 0.5) * 0.028, ry: (rng() - 0.5) * 0.02 });
       }
     }
     // left pier outer face column (x = -2.9 plane), one full-depth stone per course
     for (let c = 0; c < pierCourses; c++) {
       block(add, c % 4 === 3 ? 'mossStone' : 'ruinStone', -2.9, c * courseH + courseH / 2,
-        (rng() - 0.5) * 0.02, 0.2, courseH - 0.03, 1.94, { rz: (rng() - 0.5) * 0.03 });
+        (rng() - 0.5) * 0.02, 0.2, courseH + 0.022, 1.94, { rz: (rng() - 0.5) * 0.03 });
     }
     // plinth: a slightly wider foundation course under the left pier
     block(add, 'ruinStoneDark', -2.49, 0.11, zc, 1.04, 0.22, 0.52, { rz: (rng() - 0.5) * 0.03 });
@@ -337,7 +347,7 @@ function buildRuinArch(ctx, item, preview, index) {
         if (yc > wallTop(xc) - 0.04) continue; // collapsed top
         const mossy = c === 0 && rng() < 0.28 ? true : rng() < 0.05;
         block(add, mossy ? 'mossStone' : rng() < 0.85 ? 'ruinStone' : 'ruinStoneDark',
-          xc, yc, zc + (rng() - 0.5) * 0.02, w - 0.024, courseH - 0.028, 0.48,
+          xc, yc, zc + (rng() - 0.5) * 0.02, w + 0.02, courseH + 0.022, 0.48,
           { rz: (rng() - 0.5) * 0.035, ry: (rng() - 0.5) * 0.02 });
       }
     }
@@ -354,14 +364,14 @@ function buildRuinArch(ctx, item, preview, index) {
         const xa = rightPier.x0 + 0.03 + k * 0.45;
         if (yc > limit) continue;
         block(add, rng() < 0.2 ? 'mossStone' : 'ruinStone', xa + 0.21, yc, zc,
-          0.42, 0.39 - rng() * 0.05, 0.48, { rz: (rng() - 0.5) * 0.05, rx: (rng() - 0.5) * 0.03 });
+          0.42, 0.43 - rng() * 0.03, 0.48, { rz: (rng() - 0.5) * 0.05, rx: (rng() - 0.5) * 0.03 });
       }
     }
     // right stump outer side column (x = 2.9 plane)
     for (let c = 0; c < stumpCourses; c++) {
       const yc = c * 0.42 + 0.21;
       if (yc > 1.2) continue;
-      block(add, 'ruinStone', 2.9, yc, (rng() - 0.5) * 0.02, 0.2, 0.38, 1.9,
+      block(add, 'ruinStone', 2.9, yc, (rng() - 0.5) * 0.02, 0.2, 0.42, 1.9,
         { rz: (rng() - 0.5) * 0.04 });
     }
     // broken crown of the stump: tilted splinters + a little rubble, no flat cap
@@ -377,9 +387,27 @@ function buildRuinArch(ctx, item, preview, index) {
   // Cheap shadowed mass between the two dressed faces so no joint looks straight
   // through the structure; it is kept clear of the arch opening so it never shows
   // as a flat black plate inside the passage.
-  add('dark', plateGeo(0.5, SPRING - 0.06, 1.84, { bevel: 0.01, tile: 1.6 }), -2.49, (SPRING - 0.06) / 2, 0);
-  add('dark', plateGeo(0.55, 1.7, 1.84, { bevel: 0.01, tile: 1.6 }), -2.44, 3.85, 0);
-  add('dark', plateGeo(0.5, 1.26, 1.84, { bevel: 0.01, tile: 1.6 }), 2.49, 0.63, 0);
+  add('ruinStoneDark', plateGeo(0.5, SPRING - 0.06, 1.84, { bevel: 0.01, tile: 1.6 }), -2.49, (SPRING - 0.06) / 2, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
+  add('ruinStoneDark', plateGeo(0.55, 1.7, 1.84, { bevel: 0.01, tile: 1.6 }), -2.44, 3.85, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
+  add('ruinStoneDark', plateGeo(0.5, 1.26, 1.84, { bevel: 0.01, tile: 1.6 }), 2.49, 0.63, 0, 0, 0, 0, { tint: [0.44, 0.41, 0.37] });
+  // ART PASS 3 / critic P1-6: continuous dark backing 6 cm behind each dressed face,
+  // following the broken silhouette and staying clear of the arch opening, so a
+  // course joint can never see through the gate to the bright sky / sea behind.
+  for (const zside of [-1, 1]) {
+    for (let x = -2.92; x < -0.08; x += 0.6) {
+      const top = wallTop(x);
+      if (top < 0.3) continue;
+      const inOpen = Math.abs(x) < RADIUS;
+      const bot = inOpen ? SPRING + Math.sqrt(Math.max(0, RADIUS * RADIUS - x * x)) - 0.02 : 0;
+      if (top - bot < 0.08) continue;
+      add('ruinStoneDark', plateGeo(0.64, top - bot, 0.04, { bevel: 0.003, tile: 1.4 }),
+        x, (top + bot) / 2, zside * 0.93, 0, 0, 0, { tint: [0.42, 0.39, 0.35] });
+    }
+    // right stump backing
+    for (let x = 2.05; x < 2.95; x += 0.6) {
+      add('ruinStoneDark', plateGeo(0.64, 1.24, 0.04, { bevel: 0.003, tile: 1.4 }), x, 0.62, zside * 0.93, 0, 0, 0, { tint: [0.42, 0.39, 0.35] });
+    }
+  }
 
   // --------------------------------------------------------- springer capital
   // Protruding moulded cornice where the arch springs off the left pier: a wide
@@ -533,24 +561,26 @@ function buildRuinArch(ctx, item, preview, index) {
     [[-2.6, 4.95, -1.0], [-2.55, 4.35, -1.04], [-2.65, 3.85, -1.0], [-2.58, 3.3, -1.05], [-2.62, 2.75, -1.0]],
   ];
   for (let v = 0; v < vinePaths.length; v++) {
-    const path = vinePaths[v];
+    const path = vinePaths[v].slice(0, -2);
     const pts = path.map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
-    add(v === 0 ? 'barkMoss' : 'woodDark', tubeGeo(pts, 0.04, { tubularSeg: 16, radialSeg: 5, tile: 1.2 }));
+    add('barkMoss', tubeGeo(pts, 0.021, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }));
     for (let k = 1; k < path.length; k++) {
       const [px, py, pz] = path[k];
-      const leaf = leafQuad(0.2 + hash01(k + v * 7, 50) * 0.1, 0.16, k % 3 === 0 ? 'broad' : 'vine',
-        { bend: 0.02, droop: 0.02 });
-      add(hash01(k + v * 3, 51) < 0.4 ? 'broadleafDark' : 'broadleaf', leaf,
-        px + (hash01(k, 52) - 0.5) * 0.1, py - 0.03, pz - 0.03,
-        -0.25 + hash01(k, 53) * 0.5, Math.PI + (hash01(k, 54) - 0.5) * 1.2, hash01(k, 55) * 0.7);
+      for (let l = 0; l < 2; l++) {
+        const leaf = leafQuad(0.24 + hash01(k + v * 7 + l, 50) * 0.12, 0.18, k % 3 === 0 ? 'broad' : 'vine',
+          { bend: 0.02, droop: 0.02 });
+        add(hash01(k + v * 3 + l, 51) < 0.4 ? 'broadleafDark' : 'broadleaf', leaf,
+          px + (hash01(k + l * 3, 52) - 0.5) * 0.16, py - 0.03 - l * 0.05, pz - 0.03,
+          -0.25 + hash01(k, 53) * 0.5, Math.PI + (hash01(k + l, 54) - 0.5) * 1.4, hash01(k, 55) * 0.7);
+      }
     }
   }
   // a fourth strand drapes right through the gate mouth off the torn crown
   const mouthPath = [[-0.55, 5.15, -0.86], [-0.62, 4.55, -0.8], [-0.52, 3.95, -0.86],
     [-0.6, 3.35, -0.78], [-0.54, 2.9, -0.84]];
   {
-    const pts = mouthPath.map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
-    add('barkMoss', tubeGeo(pts, 0.035, { tubularSeg: 16, radialSeg: 5, tile: 1.2 }));
+    const pts = mouthPath.slice(0, -2).map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
+    add('barkMoss', tubeGeo(pts, 0.02, { tubularSeg: 16, radialSeg: 4, tile: 1.2 }));
     for (let k = 1; k < mouthPath.length; k++) {
       const [px, py, pz] = mouthPath[k];
       const leaf = leafQuad(0.22 + hash01(k, 56) * 0.1, 0.16, k % 2 ? 'vine' : 'broad', { bend: 0.02 });

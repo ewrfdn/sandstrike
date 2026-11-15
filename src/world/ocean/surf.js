@@ -1,5 +1,5 @@
 /**
- * SANDSTRIKE // tropical ocean — shoreline surf and the wet-sand band.
+ * SANDSTRIKE // tropical ocean —shoreline surf and the wet-sand band.
  *
  * Both meshes are *thin bands that follow the warped waterline*, built in profile space:
  * every vertex sits at `profile.waterlineAt(bearing) + offset`, so the geometry hugs the
@@ -24,6 +24,7 @@ import { SHORE_GLSL, SHORE_GLSL_UNIFORMS } from '../island-shore.js';
 import {
   OCEAN_MATH_GLSL,
   OCEAN_PALETTE_UNIFORMS,
+  OCEAN_SKY_GLSL,
   OCEAN_WAVE_GLSL,
   OCEAN_WAVE_UNIFORMS,
 } from './glsl.js';
@@ -72,6 +73,7 @@ const SURF_FRAG = /* glsl */ `
 
   ${OCEAN_MATH_GLSL}
   ${SHORE_GLSL}
+  ${OCEAN_SKY_GLSL}
   ${OCEAN_WAVE_GLSL}
 
   /**
@@ -100,14 +102,33 @@ const SURF_FRAG = /* glsl */ `
     float strokes2 = laceField(p + vec2(3.7, -8.2), t * 1.31, vec2(0.61, -0.79), vec2(0.85, 0.53), 13.5);
     float breakup = smoothstep(0.24, 0.76, strokes * 0.62 + strokes2 * 0.38);
     float wobble = (breakup - 0.5) * 0.055; // +/-2.7 cm: the line advances and retreats
+
+    // ---------------------------------------------------------------- foam SHAPE fields
+    // The reviewer's note: a soft white band is not foam. Real swash foam has three distinct
+    // shapes, so build all three and combine them by max (never by averaging, which is what
+    // produced the uniform haze):
+    //   CLUMPS  - a hard-thresholded low-frequency field: solid white patches of 1-4 m
+    //   STRINGS - thin, shore-parallel filaments torn out of the same patch
+    //   DRAIN   - the ragged tail behind a patch as the water retreats
+    float patchA = fbm2r(p * 0.40 + vec2(4.3, -1.9));
+    float patchB = fbm2r(p * 1.31 - vec2(2.2, 5.6));
+    float patchField = patchA * 0.70 + patchB * 0.30;
+    float clump = smoothstep(0.50, 0.64, patchField);
+    float stringField = smoothstep(0.54, 0.70, laceField(p * 1.9 + vec2(-6.1, 2.4), t * 1.55,
+                                                        vec2(0.72, -0.69), vec2(0.98, 0.20), 4.6));
+    float strings = stringField * smoothstep(0.34, 0.50, patchField);
+    float drain = smoothstep(0.06, 0.30, patchField) * (1.0 - smoothstep(0.34, 0.62, patchField));
+    // per-patch band width: some flushes are a wide sheet, others a 3 cm line
+    float edgeWidth = 0.018 + 0.034 * smoothstep(0.20, 0.75, patchB);
     float edgeDepth = max(depth + wobble, 0.0);
-    float edgeBand = smoothstep(-0.004, 0.010, depth + wobble) * exp(-pow(edgeDepth / 0.026, 2.0));
-    float edgeFoam = edgeBand * (0.42 + 0.58 * breakup);
+    float edgeBand = smoothstep(-0.004, 0.010, depth + wobble) * exp(-pow(edgeDepth / edgeWidth, 2.0));
+    float shape = clamp(clump * 1.35 + strings * 0.85, 0.0, 1.0);
+    float edgeFoam = edgeBand * (0.06 + 0.94 * breakup) * shape;
 
     // ------------------------------------------------ narrow broken wash behind the edge
     float washBand = smoothstep(0.012, 0.05, depth) * (1.0 - smoothstep(0.10, 0.24, depth));
     float washLace = laceField(p + vec2(7.3, -3.1), t * 1.17, vec2(0.72, -0.69), vec2(0.98, 0.20), 6.80);
-    float wash = washBand * smoothstep(0.50, 0.86, washLace) * 0.16;
+    float wash = washBand * smoothstep(0.50, 0.86, washLace) * (0.10 + 0.35 * drain);
 
     // ------------------------------------------------------------- occasional whitecaps
     vec2 crestGrad;
@@ -117,18 +138,22 @@ const SURF_FRAG = /* glsl */ `
     float crest = crestBand * smoothstep(0.22, 0.36, crestHeight) * smoothstep(0.62, 0.90, capLace) * 0.18;
 
     float foam = edgeFoam + wash + crest;
-    // smooth distance fade (no thresholding/discard: nothing pops) + band-edge fade so the
-    // rim of the band geometry can never draw a hard line
-    foam *= 1.0 - smoothstep(120.0, 300.0, dist);
+    // Smooth distance fade: a real foam line stops resolving at a few tens of metres, and
+    // leaving it visible is what drew the "hard white ring" around the island in every
+    // wide shot. Fading early also removes the shimmering aliased rim at the far plane.
+    foam *= 1.0 - smoothstep(55.0, 135.0, dist);
     foam *= smoothstep(0.02, 0.16, vBand) * (1.0 - smoothstep(0.80, 0.99, vBand));
-    foam = clamp(foam, 0.0, 0.86);
+    foam = clamp(foam, 0.0, 0.80);
 
     vec3 col = uFoamColor * (0.74 + 0.18 * strokes) * vec3(0.94, 0.98, 1.0);
-    // foam catches the low sun (warmer toward the sunward shore)
+    // foam catches the low sun (warmer toward the sunward shore) and cools with distance
     vec3 flatSun = normalize(vec3(uSunDir.x, 0.0001, uSunDir.z));
     vec3 flatPos = normalize(vec3(p.x, 0.0001, p.y));
     float toward = clamp(dot(flatPos, flatSun) * 0.5 + 0.5, 0.0, 1.0);
     col += uSunColor * 0.10 * toward;
+    col = mix(col, skyColor(vec3(normalize(vWorld - cameraPosition + vec3(1.0e-4)).x, 0.012,
+                                 normalize(vWorld - cameraPosition + vec3(1.0e-4)).z)),
+              smoothstep(30.0, 130.0, dist) * 0.45);
     gl_FragColor = vec4(col, foam);
   }
 `;
@@ -199,7 +224,7 @@ const WET_FRAG = /* glsl */ `
     vec3 gn = normalize(vec3((shoreGroundY(p) - shoreGroundY(p + vec2(e, 0.0))) / e, 1.0,
                              (shoreGroundY(p) - shoreGroundY(p + vec2(0.0, e))) / e));
     vec3 viewDir = normalize(cameraPosition - vWorld);
-    vec3 halfV = normalize(normalize(uSunDir) + viewDir);
+    vec3 halfV = normalize(normalize(uSunDir) + viewDir + vec3(1.0e-5));
     col += uSunColor * pow(max(dot(gn, halfV), 0.0), 22.0) * 0.30;
 
     gl_FragColor = vec4(col, clamp(wet, 0.0, 0.55));

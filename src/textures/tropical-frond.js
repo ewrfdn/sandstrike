@@ -77,16 +77,18 @@ function ribStops() {
 function buildLeaflets(rng) {
   const rib = ribStops();
   const out = [];
-  for (let i = 0; i < 27; i++) {
-    const t = i / 26;
-    const x = 15 + t * 225;
+  // 31 stations instead of 27: finer pinnate read on the frond card (critic P1 c07-sun
+  // "the palm crown reads as a few big paddles"). The rib band layout is unchanged.
+  for (let i = 0; i < 31; i++) {
+    const t = i / 30;
+    const x = 13 + t * 229;
     // rib height at this x: invert the x parameterisation well enough for a rib
     const tr = clamp((x - 10) / 238, 0, 1);
     const yRib = 128 - 24 * tr * (1 - tr);
-    const len = 30 + Math.sin(t * Math.PI) * 78 + rng() * 10;
+    const len = 30 + Math.sin(t * Math.PI) * 82 + rng() * 10;
     for (const dir of [-1, 1]) {
       const tipY = clamp(yRib + dir * len, 8, 248);
-      const tipX = Math.min(250, x + 16 + rng() * 14 + len * 0.10);
+      const tipX = Math.min(252, x + 14 + rng() * 14 + len * 0.12);
       out.push({
         ax: x,
         ay: yRib + dir * 2.6,
@@ -94,10 +96,11 @@ function buildLeaflets(rng) {
         cy: clamp(yRib + dir * len * 0.56, 6, 250),
         tx: tipX,
         ty: tipY,
-        w: 4.2 + rng() * 2.6,
-        hue: 106 + rng() * 22,
-        sat: 18 + rng() * 16,
-        light: 23 + rng() * 13,
+        w: 3.8 + rng() * 2.4,
+        // saturated rainforest green: the old palette was dusty sage and read as plastic
+        hue: 104 + rng() * 26,
+        sat: 36 + rng() * 20,
+        light: 27 + rng() * 14,
         dry: rng(),
       });
     }
@@ -112,12 +115,13 @@ export function makeTropicalFrond(aniso, reg) {
   const { rib, leaflets } = buildLeaflets(rng);
 
   // ---- leaves ------------------------------------------------------------
-  // dark under-shadow first so overlapping leaflets separate
+  // dark under-shadow first so overlapping leaflets separate: the palm frond must read as
+  // a pinnate comb, not one painted paddle (critic P1 c07-sun)
   for (const l of leaflets) {
     ctx.save();
-    ctx.translate(1.1, 0.9);
+    ctx.translate(2.1, 1.5);
     leafletPath(ctx, l.ax, l.ay, l.cx, l.cy, l.tx, l.ty, l.w);
-    ctx.fillStyle = `hsla(${l.hue - 8}, ${l.sat + 6}%, ${Math.max(12, l.light - 10)}%, 0.55)`;
+    ctx.fillStyle = `hsla(${l.hue - 10}, ${l.sat + 6}%, ${Math.max(11, l.light - 13)}%, 0.62)`;
     ctx.fill();
     ctx.restore();
   }
@@ -126,10 +130,22 @@ export function makeTropicalFrond(aniso, reg) {
     ctx.save();
     leafletPath(ctx, l.ax, l.ay, l.cx, l.cy, l.tx, l.ty, l.w);
     const grad = ctx.createLinearGradient(l.ax, l.ay, l.tx, l.ty);
-    grad.addColorStop(0, `hsl(${l.hue - 6}, ${l.sat + 4}%, ${Math.max(14, l.light - 7)}%)`);
-    grad.addColorStop(0.45, `hsl(${l.hue}, ${l.sat}%, ${l.light + 4}%)`);
-    grad.addColorStop(1, `hsl(${l.hue + 6}, ${l.sat + 8}%, ${l.light + 12}%)`);
+    // petiole end darker, sunlit tip warmer + more saturated
+    grad.addColorStop(0, `hsl(${l.hue - 7}, ${l.sat + 2}%, ${Math.max(13, l.light - 9)}%)`);
+    grad.addColorStop(0.42, `hsl(${l.hue}, ${l.sat}%, ${l.light + 3}%)`);
+    grad.addColorStop(0.78, `hsl(${l.hue + 5}, ${l.sat + 8}%, ${l.light + 10}%)`);
+    grad.addColorStop(1, `hsl(${l.hue + 10}, ${l.sat + 12}%, ${l.light + 17}%)`);
     ctx.fillStyle = grad;
+    ctx.fill();
+
+    // lateral fold: one half of the leaflet faces up, the other drops away
+    const foldBase = l.ax + (l.tx - l.ax) * 0.4;
+    const fold = ctx.createLinearGradient(foldBase, l.ay, l.tx, l.ty);
+    fold.addColorStop(0, 'rgba(16,44,16,0.20)');
+    fold.addColorStop(0.55, 'rgba(255,255,225,0.05)');
+    fold.addColorStop(1, 'rgba(210,244,150,0.16)');
+    ctx.fillStyle = fold;
+    leafletPath(ctx, l.ax, l.ay, l.cx, l.cy, l.tx, l.ty, l.w);
     ctx.fill();
 
     // darker rim inside the leaflet (keeps the alpha silhouette clean)
@@ -148,8 +164,19 @@ export function makeTropicalFrond(aniso, reg) {
     ctx.moveTo(l.ax - 0.7, l.ay - 0.5);
     ctx.quadraticCurveTo(l.cx - 0.7, l.cy - 0.5, l.tx - 0.7, l.ty - 0.5);
     ctx.lineWidth = 0.7;
-    ctx.strokeStyle = `hsla(${l.hue + 12}, ${l.sat + 18}%, ${l.light + 20}%, 0.38)`;
+    ctx.strokeStyle = `hsla(${l.hue + 12}, ${l.sat + 18}%, ${l.light + 24}%, 0.42)`;
     ctx.stroke();
+
+    // thin sky-rim along the leaflet edge: catches the morning backlight
+    ctx.save();
+    leafletPath(ctx, l.ax, l.ay, l.cx, l.cy, l.tx, l.ty, l.w);
+    ctx.clip();
+    ctx.translate(0, l.ty > l.ay ? -0.9 : 0.9);
+    leafletPath(ctx, l.ax, l.ay, l.cx, l.cy, l.tx, l.ty, l.w);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = `hsla(${l.hue + 14}, ${l.sat + 16}%, ${l.light + 26}%, 0.26)`;
+    ctx.stroke();
+    ctx.restore();
 
     // dry / tattered tip on some older leaflets
     if (l.dry > 0.82) {

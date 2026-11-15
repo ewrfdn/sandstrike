@@ -1,29 +1,51 @@
 {
   "sky": {
-    "sunDirection": [0.80, 0.26, 0.52],
-    "zenith": [0.14, 0.40, 0.76],
-    "horizon": [0.74, 0.71, 0.66],
+    "sunDirection": [0.8, 0.26, 0.52],
+    "zenith": [0.045, 0.135, 0.44],
+    "midSky": [0.10, 0.30, 0.46],
+    "horizon": [0.20, 0.315, 0.40],
+    "horizonWarm": [0.62, 0.44, 0.26],
     "dust": [0.46, 0.52, 0.56],
-    "sunColor": [1.12, 0.94, 0.74],
-    "sunHaloStrength": 0.45,
-    "cloudColor": [0.64, 0.71, 0.80],
-    "cloudOpacity": 0.35,
-    "groundColor": [0.07, 0.09, 0.08],
+    "sunColor": [2.0, 1.35, 0.8],
+    "sunHaloStrength": 1.0,
+    "hazeGlow": 0.9,
+    "cloudColor": [1.15, 1.1, 1.05],
+    "cloudShadow": [0.14, 0.175, 0.245],
+    "cloudOpacity": 1.0,
+    "cloudCover": 0.46,
+    "cirrus": 0.38,
+    "groundColor": [0.045, 0.075, 0.085],
     "domeRadius": 340
   },
-  "fog": { "color": "#a8bcc4", "density": 0.0076 },
-  "background": "#acc2ca",
+  "fog": {
+    "color": "#7f9aac",
+    "density": 0.0034,
+    "heightFalloff": 0.03,
+    "baseY": -4,
+    "sunScatter": 0.9,
+    "strength": 1
+  },
+  "background": "#8fadbd",
+  "environmentMap": {
+    "intensity": 0.62,
+    "groundColor": [0.33, 0.29, 0.22],
+    "cardColor": [1.55, 1.12, 0.72],
+    "cardDistance": 55,
+    "groundRadius": 120,
+    "sphereRadius": 80,
+    "blur": 0.04
+  },
   "lights": {
     "sun": {
       "color": "#ffe2c0",
-      "intensity": 2.9,
+      "intensity": 2.45,
       "distance": 190,
       "target": [0, 0, 0],
-      "shadow": { "ortho": [-82, 82, 82, -82], "near": 40, "far": 420, "bias": -0.00045, "normalBias": 0.055, "radius": 2.4 }
+      "shadow": { "ortho": [-82, 82, 82, -82], "near": 40, "far": 420, "bias": -0.00045, "normalBias": 0.07, "radius": 3.4 }
     },
-    "hemisphere": { "skyColor": "#8ac2e6", "groundColor": "#78884f", "intensity": 1.28 },
-    "ambient": { "color": "#52605c", "intensity": 0.4 },
-    "bounce": { "color": "#eccb9e", "intensity": 0.45, "position": [80, 20, 40], "target": [0, 0, 0] }
+    "hemisphere": { "skyColor": "#8ac2e6", "groundColor": "#78884f", "intensity": 1.5 },
+    "ambient": { "color": "#52605c", "intensity": 0.55 },
+    "bounce": { "color": "#eccb9e", "intensity": 0.5, "position": [80, 20, 40], "target": [0, 0, 0] }
   },
-  "ambience": { "pollen": 460, "mist": 5, "birds": 6, "wind": 0.55 }
+  "ambience": { "pollen": 0, "mist": 0, "birds": 6, "wind": 0.55, "shafts": 0 }
 }

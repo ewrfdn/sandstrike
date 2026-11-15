@@ -3,18 +3,18 @@
  *
  * `buildTreeVariant(spec, { lod, density })` runs the whole pipeline:
  *
- *   1. skeleton   — genIslandGiant (curves + envelope + pads + shell points)
- *   2. radii      — pipeRadii (radius from carried leaf area, trunk continuity)
- *   3. wood       — BarkAccum: trunk (with buttress flare/flutes), limbs, twigs,
+ *   1. skeleton   -genIslandGiant (curves + envelope + pads + shell points)
+ *   2. radii      -pipeRadii (radius from carried leaf area, trunk continuity)
+ *   3. wood       -BarkAccum: trunk (with buttress flare/flutes), limbs, twigs,
  *                   integrated buttresses, feeder roots, lianas, hanging vines, epiphytes
- *   4. leaves     — LeafAccum: pad cards, twig sprays, limb masses, low shade fans,
+ *   4. leaves     -LeafAccum: pad cards, twig sprays, limb masses, low shade fans,
  *                   crown skirt, shell cards (with sky windows), top flush, vines,
  *                   epiphytes, litter
- *   5. bake       — wood vertex colour = AO + moss; leaf vertex colour = (AO, flex, hue)
+ *   5. bake       -wood vertex colour = AO + moss; leaf vertex colour = (AO, flex, hue)
  *
  * Two outputs only (wood / leaves) => two draw calls per variant. `lod: 'map'` halves
  * the wood ring counts and skips every second decorative branch, `density` scales the
- * card counts (0.63 ≈ the map LOD, 1 = full stage density).
+ * card counts (0.63 ~the map LOD, 1 = full stage density).
  */
 import * as THREE from 'three';
 import { clamp } from '../../../../utils.js';
@@ -37,10 +37,10 @@ const RECT = {
 
 /** Card sizes by cell (m): one card = a whole leafy twig, so these are big on purpose. */
 const CARD_W = {
-  sprig: [0.9, 1.4],
-  spray: [0.6, 0.95],
-  pale: [0.78, 1.15],
-  dry: [0.55, 0.85],
+  sprig: [0.95, 1.3],
+  spray: [0.72, 1.02],
+  pale: [0.82, 1.12],
+  dry: [0.55, 0.82],
 };
 
 // scratch: the generator places thousands of cards, no per-card allocation
@@ -67,7 +67,10 @@ const smooth = (a, b, x) => {
 /** Wood vertex colour: baked AO + moss tint, read by M.barkTrop (vertexColors). */
 function makeWoodColor(seed) {
   return (p, pd, n, out) => {
-    let ao = 0.96 + 0.3 * smooth(0.1, 3.4, p.y);
+    // near the soil the baked AO is lifted: under-canopy shade + a dark bark map turned
+    // the roots into black beams (critic round-3 M2)
+    let ao = 1.06 + 0.26 * smooth(0.1, 3.4, p.y);
+    ao += 0.18 * (1 - smooth(0.05, 0.9, p.y));
     if (n.y < -0.2) ao *= 0.9;
     if (n.y > 0.55) ao = Math.min(1.05, ao + 0.05);
     const m = fbm3(p.x, p.y, p.z, seed, 0.85);
@@ -88,8 +91,8 @@ function padAO(pad, p) {
   const lz = (p.z - pad.c.z) / Math.max(0.2, pad.rz);
   const topF = clamp((ly + 1) * 0.5, 0, 1);
   const rim = clamp(Math.hypot(lx, lz), 0, 1);
-  const ao = (0.33 + 0.67 * topF) * (0.8 + 0.2 * rim) * pad.shade;
-  return clamp(ao, 0.27, 1);
+  const ao = (0.28 + 0.72 * topF) * (0.76 + 0.24 * rim) * pad.shade;
+  return clamp(ao, 0.3, 1);
 }
 
 /** Canopy AO for a card placed against the crown envelope. */
@@ -99,7 +102,35 @@ function envAO(env, p, extra = 1) {
   const lz = (p.z - env.c.z) / env.r.z;
   const topF = clamp((ly + 1) * 0.5, 0, 1);
   const rim = clamp(Math.hypot(lx, lz), 0, 1);
-  return clamp((0.34 + 0.66 * topF) * (0.82 + 0.18 * rim) * extra, 0.28, 1);
+  return clamp((0.30 + 0.70 * topF) * (0.78 + 0.22 * rim) * extra, 0.3, 1.02);
+}
+
+/**
+ * Baked sun agreement of one card: 0 = its face points away from the morning sun, 1 = at
+ * the sun. Used to bunch the bright/warm leaf clusters into coherent "sun patches" on the
+ * light side of the crown instead of scattering them as per-card noise.
+ */
+function sunSide(faceHint) {
+  return clamp(faceHint.dot(SUN), 0, 1);
+}
+
+/** Vertex hue station: 0 = warm gold-green (sun side), 1 = cool blue-green (shade). */
+function leafHue(faceHint, yTop, rng) {
+  return clamp(0.68 - 0.54 * sunSide(faceHint) + 0.06 * yTop + (rng() - 0.5) * 0.18, 0, 1);
+}
+
+/** AO boost that keeps sun-facing cards a touch above the shade side. */
+function sunLit(faceHint) {
+  return 1 + 0.26 * sunSide(faceHint);
+}
+
+/**
+ * Mid-scale value patchiness (−14%..+14% over roughly 1-2 m): real canopies break into
+ * clumps of light and shade at a scale much larger than one leaf card. Without it a crown
+ * reads as high-frequency leaf "noise" from 15 m away, which was the baseline look.
+ */
+function clumpAO(p) {
+  return 0.86 + 0.3 * fbm3(p.x, p.y, p.z, 0x5eed, 1.4);
 }
 
 // ---------------------------------------------------------------------------
@@ -113,8 +144,11 @@ function envAO(env, p, extra = 1) {
  */
 function placeCard(acc, rng, env, cfg) {
   const { base, tipHint, faceHint, cell, ao, flex, hue, droop = 0.24, sizeBoost = 1 } = cfg;
-  const leafR = cfg.leafR;
-  const leafTop = cfg.leafTop;
+  // silhouette-fray cards may poke a few centimetres past the envelope: a mathematically
+  // perfect ellipsoid outline is what made the crown read as a smooth broccoli dome
+  const rimR = cfg.rimR ?? 0;
+  const leafR = cfg.leafR + rimR;
+  const leafTop = cfg.leafTop + (cfg.rimTop ?? 0);
   if (base.y > leafTop + 0.25) return false;
 
   _Z.copy(faceHint);
@@ -201,13 +235,14 @@ function fillPad(acc, rng, ctx, pad, count) {
 
     const top = (_p.y - pad.c.y) / Math.max(0.2, pad.ry);
     const under = _n.y < -0.05 || top < -0.25;
+    const sSide = sunSide(_face);
     let cell;
     const r = rng();
     if (under) cell = r < 0.62 ? 'sprig' : r < 0.86 ? 'spray' : 'dry';
-    else if (top > 0.45) cell = r < 0.3 ? 'pale' : r < 0.88 ? 'spray' : 'sprig';
-    else cell = r < 0.46 ? 'sprig' : r < 0.94 ? 'spray' : 'dry';
+    else if (top > 0.45) cell = r < 0.12 + 0.2 * sSide ? 'pale' : r < 0.88 ? 'spray' : 'sprig';
+    else cell = r < 0.46 ? 'sprig' : r < 0.94 - 0.16 * sSide ? 'spray' : 'pale';
     const sizeBoost = under ? 1.06 : 0.94 + 0.1 * rng();
-    const ao = padAO(pad, _p) * (under ? 0.92 : 1);
+    const ao = clamp(padAO(pad, _p) * (under ? 0.92 : 1) * (0.9 + rng() * 0.2) * sunLit(_face) * clumpAO(_p), 0.28, 1.02);
     const flex = flexOf(pad.pd + (pad.c.y - _p.y) * 0.3, pdMax);
     placeCard(acc, rng, env, {
       base: _p,
@@ -216,7 +251,7 @@ function fillPad(acc, rng, ctx, pad, count) {
       cell,
       ao,
       flex,
-      hue: clamp(hueBase + (rng() - 0.5) * 0.22, 0, 1),
+      hue: clamp(hueBase + (sunSide(_face) - 0.5) * 0.26 + (rng() - 0.5) * 0.16, 0, 1),
       droop: under ? 0.4 : 0.2,
       sizeBoost,
       leafR,
@@ -263,7 +298,7 @@ function fillTwig(acc, rng, ctx, twig, count) {
   }
 }
 
-/** Outer shell pass — the continuous silhouette + sky windows (GT shellFill). */
+/** Outer shell pass -the continuous silhouette + sky windows (GT shellFill). */
 function fillShell(acc, rng, ctx) {
   const { env, spec, density, pdMax, leafR, leafTop } = ctx;
   const total = Math.round(spec.foliage.shell * density);
@@ -291,28 +326,98 @@ function fillShell(acc, rng, ctx) {
     _tip.y += 0.34 + rng() * 0.34;
     _tip.normalize();
     randUnit(rng, _face);
-    _face.multiplyScalar(0.38).addScaledVector(_n, 0.78).addScaledVector(UP, 0.3).normalize();
+    // a lot of random tilt: cards that follow the envelope normal too closely read as one
+    // smooth shell surface instead of layered foliage
+    _face.multiplyScalar(0.58).addScaledVector(_n, 0.66).addScaledVector(UP, 0.26).normalize();
     const yTop = (_p.y - env.c.y) / env.r.y;
+    const sSide = sunSide(_face);
     let cell;
     const r = rng();
-    if (yTop > 0.35) cell = r < 0.26 ? 'pale' : r < 0.9 ? 'spray' : 'sprig';
+    if (yTop > 0.35) cell = r < 0.12 + 0.2 * sSide ? 'pale' : r < 0.9 ? 'spray' : 'sprig';
     else if (yTop < -0.2) cell = r < 0.5 ? 'sprig' : r < 0.78 ? 'spray' : 'dry';
-    else cell = r < 0.4 ? 'sprig' : r < 0.86 ? 'spray' : 'pale';
+    else cell = r < 0.4 ? 'sprig' : r < 0.86 - 0.16 * sSide ? 'spray' : 'pale';
     const pd = s.twig ? s.twig.pd[s.twig.pd.length - 1] : 13.5 + _p.y * 0.18;
+    // outer shell cards are allowed a few centimetres beyond the envelope so the crown
+    // outline frays instead of reading as a mathematically smooth dome
+    const outness = clamp(Math.hypot(
+      (s.p.x - env.c.x) / env.r.x,
+      (s.p.y - env.c.y) / env.r.y,
+      (s.p.z - env.c.z) / env.r.z
+    ), 0, 1);
+    const rim = rng() < 0.34 && outness > 0.86;
     placeCard(acc, rng, env, {
       base: _p,
       tipHint: _tip,
       faceHint: _face,
       cell,
-      ao: envAO(env, _p, 0.98),
+      ao: clamp(envAO(env, _p, 0.98) * (0.9 + rng() * 0.16) * sunLit(_face) * clumpAO(_p), 0.3, 1.02),
       flex: flexOf(pd, pdMax),
-      hue: clamp((yTop + 1) * 0.4 + (rng() - 0.5) * 0.3, 0, 1),
-      droop: 0.16,
-      sizeBoost: tw ? 1 : 0.62,
+      hue: leafHue(_face, yTop, rng),
+      // bottom-of-crown cards hang, top cards sit flat: keeps the outline from reading as
+      // a stack of horizontal shelves
+      droop: yTop < -0.15 ? 0.44 : 0.14,
+      sizeBoost: tw ? (rim ? 1.08 : 1) : 0.72,
       centerBias: 0.2,
+      rimR: rim ? 0.26 + rng() * 0.14 : 0,
+      rimTop: rim && yTop > 0.3 ? 0.2 : 0,
       leafR,
       leafTop,
     });
+  }
+}
+
+/**
+ * Silhouette fringe: a handful of *tufts* anchored just inside the shell but pointing out
+ * past it. This is what breaks the "smooth broccoli dome" read at 15-40 m: individual
+ * sprays catch the sky and the backlight, so the outline becomes ragged instead of a
+ * mathematically smooth ellipsoid. Cards are clustered (3 per anchor) so they merge with
+ * the crown mass instead of reading as floating leaf confetti.
+ */
+function fillFringe(acc, rng, ctx) {
+  const { env, density, pdMax, leafR, leafTop } = ctx;
+  const pts = ctx.tree.shell;
+  if (!pts.length) return;
+  const anchors = Math.max(6, Math.round(pts.length * 0.2 * density));
+  for (let i = 0; i < anchors; i++) {
+    const s = pts[(i * 11 + Math.floor(rng() * 5)) % pts.length];
+    _n.copy(s.n).normalize();
+    const bx = s.p.x - (s.p.x - env.c.x) * 0.05;
+    const by = s.p.y - (s.p.y - env.c.y) * 0.05;
+    const bz = s.p.z - (s.p.z - env.c.z) * 0.05;
+    const tuft = 2 + Math.floor(rng() * 2);
+    for (let k = 0; k < tuft; k++) {
+      _p.set(
+        bx + (rng() - 0.5) * 0.6,
+        by + (rng() - 0.5) * 0.4,
+        bz + (rng() - 0.5) * 0.6
+      );
+      randUnit(rng, _tip);
+      _tip.multiplyScalar(0.45).addScaledVector(_n, 0.9);
+      _tip.y += 0.2 + rng() * 0.3;
+      _tip.normalize();
+      randUnit(rng, _face);
+      _face.multiplyScalar(0.3).addScaledVector(_n, 0.9).addScaledVector(UP, 0.2).normalize();
+      const yTop = (_p.y - env.c.y) / env.r.y;
+      const sSide = sunSide(_face);
+      const r = rng();
+      const cell = r < 0.14 + 0.2 * sSide ? 'pale' : r < 0.78 ? 'spray' : 'sprig';
+      placeCard(acc, rng, env, {
+        base: _p,
+        tipHint: _tip,
+        faceHint: _face,
+        cell,
+        ao: clamp((0.9 + rng() * 0.12) * sunLit(_face), 0.84, 1.02),
+        flex: flexOf(14 + _p.y * 0.2, pdMax),
+        hue: clamp(0.55 - 0.34 * sSide + (rng() - 0.5) * 0.2, 0, 1),
+        droop: 0.1,
+        sizeBoost: 0.95 + rng() * 0.2,
+        centerBias: 0.2,
+        rimR: 0.2 + rng() * 0.12,
+        rimTop: 0.2,
+        leafR,
+        leafTop,
+      });
+    }
   }
 }
 
@@ -326,7 +431,7 @@ function fillLimbMass(acc, rng, ctx, limb, t, count) {
     randUnit(rng, _u);
     _p.set(
       _s.p.x + _u.x * spread * 0.8,
-      _s.p.y + _u.y * spread * 0.45,
+      _s.p.y + _u.y * spread * 0.78,
       _s.p.z + _u.z * spread * 0.8
     );
     _n.set(
@@ -452,11 +557,144 @@ function fillSkirt(acc, rng, ctx) {
   }
 }
 
+/**
+ * Hanging rim fringe: a loose veil of leaves dangling from the lower half of the crown.
+ * Looking up from the jungle floor this is what breaks the "wall of leaves" into
+ * overlapping curtains (and gives the silhouette something to dangle against sky);
+ * the cards are dark translucent in situ so they read as shade, not as extra mass.
+ */
+function fillRimHang(acc, rng, ctx) {
+  const { env, density, pdMax, leafR, leafTop } = ctx;
+  const pts = ctx.tree.shell;
+  if (!pts.length) return;
+  const total = Math.round(44 * density);
+  for (let i = 0; i < total; i++) {
+    const s = pts[Math.floor(rng() * pts.length)];
+    const yTop = (s.p.y - env.c.y) / env.r.y;
+    if (yTop > 0.05) continue;
+    _p.set(
+      s.p.x - (s.p.x - env.c.x) * 0.1,
+      s.p.y - (s.p.y - env.c.y) * 0.1,
+      s.p.z - (s.p.z - env.c.z) * 0.1
+    );
+    randUnit(rng, _tip);
+    _tip.multiplyScalar(0.4);
+    _tip.y -= 0.85 + rng() * 0.25;
+    _tip.normalize();
+    randUnit(rng, _face);
+    _face.multiplyScalar(0.5).addScaledVector(UP, 0.25).normalize();
+    placeCard(acc, rng, env, {
+      base: _p,
+      tipHint: _tip,
+      faceHint: _face,
+      cell: rng() < 0.62 ? 'sprig' : rng() < 0.65 ? 'spray' : 'dry',
+      ao: clamp(0.5 + rng() * 0.22, 0.34, 0.78),
+      flex: flexOf(15 + _p.y * 0.2, pdMax),
+      hue: clamp(0.32 + (rng() - 0.5) * 0.4, 0, 1),
+      droop: 0.62,
+      sizeBoost: 0.92 + rng() * 0.2,
+      centerBias: 0.34,
+      leafR,
+      leafTop,
+    });
+  }
+}
+
+/**
+ * Inner core: dark cards *inside* the shell. Without them the crown is a hollow cup and
+ * every gap between outer cards shows sky, which is exactly the "flat cards forming a
+ * shell" read (critic round-2). These stay at radius 0.45-0.85 of the envelope, very dark
+ * (baked AO 0.2-0.4) and cool, so they give the interior a back wall of shaded foliage.
+ */
+function fillCore(acc, rng, ctx) {
+  const { env, density, pdMax, leafR, leafTop } = ctx;
+  const total = Math.round(96 * density);
+  for (let i = 0; i < total; i++) {
+    randUnit(rng, _u);
+    const f = 0.45 + rng() * 0.4;
+    _p.set(
+      env.c.x + _u.x * env.r.x * f,
+      env.c.y + _u.y * env.r.y * f,
+      env.c.z + _u.z * env.r.z * f
+    );
+    randUnit(rng, _tip);
+    _tip.multiplyScalar(0.7);
+    _tip.y -= 0.2;
+    _tip.normalize();
+    randUnit(rng, _face);
+    if (_face.lengthSq() < 1e-6) _face.set(0, 0, 1);
+    _face.normalize();
+    const top = _u.y;
+    placeCard(acc, rng, env, {
+      base: _p,
+      tipHint: _tip,
+      faceHint: _face,
+      cell: rng() < 0.62 ? 'spray' : rng() < 0.75 ? 'sprig' : 'dry',
+      ao: clamp(0.2 + rng() * 0.2 + (top + 1) * 0.06, 0.18, 0.46),
+      flex: flexOf(10 + rng() * 4, pdMax),
+      // interior leaves stay cool and desaturated: the sun does not reach in here
+      hue: clamp(0.7 + (rng() - 0.5) * 0.3, 0, 1),
+      droop: 0.24 + rng() * 0.2,
+      sizeBoost: 0.82 + rng() * 0.18,
+      centerBias: 0.2,
+      leafR,
+      leafTop,
+    });
+  }
+}
+
+/**
+ * Crown cap: fills the top disc of the envelope. The shell only samples the ellipsoid
+ * surface plus a handful of shoot tufts, which left a visible dark crater at the apex on
+ * three-quarter views (the crown silhouette then read as a wreath). Cards here are laid
+ * almost flat, catching the low sun, which is also where the eye expects the brightest
+ * foliage on a real emergent.
+ */
+function fillCrownCap(acc, rng, ctx) {
+  const { env, density, pdMax, leafR, leafTop } = ctx;
+  const total = Math.round(58 * density);
+  for (let i = 0; i < total; i++) {
+    const a = rng() * TAU;
+    const yN = 0.6 + rng() * 0.4;
+    const th = Math.sqrt(Math.max(0, 1 - yN * yN));
+    const rr = 0.25 + 0.72 * Math.sqrt(rng());
+    _p.set(
+      env.c.x + Math.cos(a) * th * env.r.x * rr,
+      env.c.y + yN * env.r.y * (0.94 + rng() * 0.06),
+      env.c.z + Math.sin(a) * th * env.r.z * rr
+    );
+    // leaves on the cap splay outward/up from the crown axis
+    _tip.set(Math.cos(a) * (0.35 + rng() * 0.5), 0.75 + rng() * 0.5, Math.sin(a) * (0.35 + rng() * 0.5)).normalize();
+    _face.set(Math.cos(a) * (0.2 + rng() * 0.35), 0.9, Math.sin(a) * (0.2 + rng() * 0.35)).normalize();
+    const sSide = sunSide(_face);
+    const r = rng();
+    const cell = r < 0.2 + 0.22 * sSide ? 'pale' : r < 0.82 ? 'spray' : 'sprig';
+    placeCard(acc, rng, env, {
+      base: _p,
+      tipHint: _tip,
+      faceHint: _face,
+      cell,
+      ao: clamp((0.86 + rng() * 0.14) * sunLit(_face), 0.8, 1.02),
+      flex: flexOf(15 + _p.y * 0.16, pdMax),
+      hue: clamp(0.55 - 0.34 * sSide + (rng() - 0.5) * 0.18, 0, 1),
+      droop: 0.06 + rng() * 0.1,
+      sizeBoost: 0.9 + rng() * 0.22,
+      centerBias: 0.24,
+      rimR: 0.12,
+      rimTop: 0.16,
+      leafR,
+      leafTop,
+    });
+  }
+}
+
 /** Young sunlit flush on the very top of the crown. */
 function fillShoots(acc, rng, ctx) {
   const { env, spec, density, pdMax, leafR, leafTop } = ctx;
   for (const shoot of ctx.tree.shoots) {
-    const count = Math.max(2, Math.round(spec.foliage.shoot * density));
+    // denser than the old 6 cards: the zenith is where the crown used to leave a bald
+    // hole when the shell noise rejected a patch
+    const count = Math.max(3, Math.round(spec.foliage.shoot * 1.5 * density));
     for (let i = 0; i < count; i++) {
       _p.copy(shoot.p);
       _p.x += (rng() - 0.5) * 0.45;
@@ -470,7 +708,7 @@ function fillShoots(acc, rng, ctx) {
         base: _p,
         tipHint: _tip,
         faceHint: _face,
-        cell: rng() < 0.42 ? 'pale' : 'spray',
+        cell: rng() < 0.2 ? 'pale' : 'spray',
         ao: clamp(0.78 + rng() * 0.2, 0.6, 1),
         flex: flexOf(pdMax * 0.94, pdMax),
         hue: clamp(0.62 + (rng() - 0.5) * 0.3, 0, 1),
@@ -489,7 +727,7 @@ function fillVines(acc, rng, ctx) {
   const { env, spec, density, pdMax, leafR, leafTop } = ctx;
   for (const vine of ctx.tree.hangingVines) {
     const pts = vine.pts;
-    const count = Math.max(3, Math.round(spec.foliage.vine * density));
+    const count = Math.max(7, Math.round(spec.foliage.vine * 2.2 * density));
     for (let i = 0; i < count; i++) {
       const k = 1 + Math.floor(rng() * (pts.length - 1));
       _p.copy(pts[k]);
@@ -504,11 +742,11 @@ function fillVines(acc, rng, ctx) {
         tipHint: _tip,
         faceHint: _face,
         cell: rng() < 0.55 ? 'spray' : rng() < 0.8 ? 'sprig' : 'dry',
-        ao: clamp(0.4 + rng() * 0.22, 0.3, 0.68),
+        ao: clamp(0.5 + rng() * 0.24, 0.36, 0.8),
         flex: flexOf(9 + (12 - _p.y), pdMax),
         hue: clamp(0.32 + (rng() - 0.5) * 0.5, 0, 1),
         droop: 0.5,
-        sizeBoost: 0.95,
+        sizeBoost: 1.05,
         leafR,
         leafTop,
       });
@@ -628,17 +866,28 @@ export function buildTreeVariant(spec, opts = {}) {
     if (map && tree.shellTwigs.indexOf(tw) % 2 === 1) continue;
     wood.addBranch(tw, { radial: 3, stride: 2, tile: 0.8 });
   }
-  // Each smaller root emerges from a buttress flank and tapers below the soil.
+  // Each smaller root emerges from a buttress flank and tapers below the soil. The
+  // polyline is arched (5 stations) and swept with 8 sides: a 3-station pentagon sweep
+  // read as a straight square beam lying on the forest floor (critic round-3 M2).
   for (const root of tree.buttresses) {
     const angle = root.az + root.curve * 0.5;
-    const start = new THREE.Vector3(Math.cos(angle) * root.out * 0.52, 0.045, Math.sin(angle) * root.out * 0.52);
+    const start = new THREE.Vector3(Math.cos(angle) * root.out * 0.52, 0.05, Math.sin(angle) * root.out * 0.52);
     for (const tip of root.tips.slice(0, map ? 1 : 2)) {
-      const end = new THREE.Vector3(tip.x, -0.025, tip.z);
-      const mid = start.clone().lerp(end, 0.55);
-      mid.x -= Math.sin(angle) * root.curve * 0.4;
-      mid.z += Math.cos(angle) * root.curve * 0.4;
-      mid.y = 0.035;
-      wood.addTube([start, mid, end], t => tip.r * 0.54 * (1 - 0.9 * t), { radial: 5, tile: 1.2 });
+      const end = new THREE.Vector3(tip.x, -0.018, tip.z);
+      const pts = [];
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        const q = start.clone().lerp(end, t);
+        // slight bow sideways + a gentle arch above the soil before it dives back in
+        const bow = Math.sin(Math.PI * t);
+        q.x -= Math.sin(angle) * root.curve * 0.4 * bow;
+        q.z += Math.cos(angle) * root.curve * 0.4 * bow;
+        q.y = start.y * (1 - t) + end.y * t + 0.045 * bow;
+        q.x += Math.sin(t * 3.4 + tip.x) * 0.035 * bow;
+        q.z += Math.cos(t * 2.9 + tip.z) * 0.035 * bow;
+        pts.push(q);
+      }
+      wood.addTube(pts, t => tip.r * 0.5 * (1 - 0.86 * t) + 0.006, { radial: 8, tile: 1.2 });
     }
   }
   // lianas + hanging vines
@@ -672,6 +921,8 @@ export function buildTreeVariant(spec, opts = {}) {
   const twigCards = Math.max(4, Math.round(spec.foliage.twig * density));
   for (const twig of tree.twigs) fillTwig(leaves, rng, ctx, twig, twigCards);
   fillShell(leaves, rng, ctx);
+  fillCore(leaves, rng, ctx);
+  fillFringe(leaves, rng, ctx);
   for (const limb of tree.limbs) {
     const stations = spec.foliage.limb;
     for (let i = 0; i < stations.length; i++) {
@@ -685,7 +936,9 @@ export function buildTreeVariant(spec, opts = {}) {
     }
   }
   fillSkirt(leaves, rng, ctx);
+  fillRimHang(leaves, rng, ctx);
   fillShoots(leaves, rng, ctx);
+  fillCrownCap(leaves, rng, ctx);
   fillVines(leaves, rng, ctx);
   fillEpiphytes(leaves, rng, ctx);
   fillLitter(leaves, rng, ctx);

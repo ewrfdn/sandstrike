@@ -26,6 +26,7 @@ import { buildIslandTerrain } from './island-terrain.js';
 import { buildIslandWater } from './island-water.js';
 import { buildIslandAmbience } from './island-ambience.js';
 import { buildIslandProps } from './island-props.js';
+import { buildIslandScatter } from './island-scatter.js';
 import { ensureBatches, buildArchitecture } from './architecture.js';
 import { buildProps } from './props.js';
 import {
@@ -240,6 +241,7 @@ export async function createWorld(
     report(0.69, 'RAISING THE VILLAGE & RUINS');
     ensureBatches(ctx);
     buildIslandProps(ctx);
+    buildIslandScatter(ctx);
     await nextFrame();
 
     report(0.8, 'FILLING THE LAGOON');

@@ -1,19 +1,30 @@
 /**
- * S1 · SHORE ROCKS — wet volcanic outcrop with a carved tide pool (see ISLAND_ASSETS.md §2.4).
+ * S1 · SHORE ROCKS — wet volcanic reef outcrop with a carved tide pool (ISLAND_ASSETS.md §2.4).
  *
- * A small cluster of dark volcanic / pale limestone boulders sitting on damp coral sand:
- * a tall jagged volcanic mass at the back, a pale limestone boulder behind the pool, a
- * shallow tide pool carved into the rock shelf in the foreground (dark wet bowl, still
- * water disc, pale dry rim stones, barnacles), coarse sedge and salt-grass growing out of
- * the cracks and dark wet silt where the stones meet the sand.
+ * ART PASS 3 redesign. The old cluster was a pile of jittered icospheres, which read as
+ * smooth grey potatoes. This version builds the reef the way the reference project builds
+ * its organic rocks: a signed distance field (union of ellipsoids / capsules, wave-cut
+ * strata grooves, sheared fracture cuts and fbm surface displacement) meshed with surface
+ * nets — see `./rock-sdf.js`. The result is a cluster of wave-rounded volcanic masses with
+ * real ledges, undercuts and crevices instead of round blobs:
+ *
+ *   1. a tall dark volcanic outcrop at the back-left, built from stacked strata slabs with
+ *      a wave-cut notch at the tide line and a mossy crown,
+ *   2. a pale limestone stack at the back-right, split by a sheared fracture face,
+ *   3. a low wet shelf in the foreground with a genuine carved tide-pool basin (the water
+ *      disc sits inside a subtracted bowl, not on a flat plate),
+ *   4-6. smaller flanking boulders, chips, pebbles and barnacle crusts,
+ *   plus the wet band (vertex colour darkening below the tide line), sand / silt patches,
+ *   salt-grass tufts growing out of the cracks, seaweed and a little driftwood.
  *
  * Authoring notes
- *  - authored on the stage ground plane (y = 0); the map places the whole cluster on the
- *    shoreline height, the model itself never dips below y ≈ -0.03,
+ *  - authored on the stage ground plane (y = 0); the model's lowest point is ≈ -0.02 m,
+ *    the map places the whole cluster on the shoreline height,
  *  - all randomisation is driven by `makeRNG` seeds so the cluster is identical every build,
- *  - wet / dry material split: `mud` = wet dark sand & seaweed, `stoneDark` = wet stone /
- *    pool lining, `shoreRock` = dark dry volcanic stone, `mossStone` = mossy chunks,
- *    `stone` = pale dry limestone / barnacle crust, `beachSand` = dry coral sand.
+ *  - SDF detail resolution is finer in the isolated model stage (`ctx.stage`) than in the
+ *    map build, so the in-game cost stays modest while the showcase/stage reads crisp,
+ *  - vertex tints ride on the shared `ruinStone*` / `mossStone` / `mud` materials
+ *    (all `vertexColors: true`), so no material definition changes are required.
  */
 import * as THREE from 'three';
 import { TAU, matrixFor } from '../../core.js';
@@ -26,23 +37,27 @@ import {
   tubeGeo,
 } from '../detail.js';
 import { leafQuad } from './leaf-atlas.js';
+import {
+  rockMesh,
+  partsSdf,
+  grooveCut,
+  noisySdf,
+  cutPlane,
+  sdEllipsoid,
+  smax,
+  fbm3,
+  triCount,
+} from './rock-sdf.js';
 
 // ---------------------------------------------------------------------------
-// vertex-colour tinting
+// small helpers
 // ---------------------------------------------------------------------------
-// The shared stone / soil / timber materials are declared `vertexColors: true`.
-// The stage batcher merges every piece of one material key into a single merged
-// geometry; a merged geometry WITHOUT a `color` attribute feeds the shader a
-// black default, which is why the isolated model stage showed the ruins as
-// burnt-black blocks. Every geometry handed to one of these keys therefore gets
-// an explicit colour attribute -- a flat per-piece tint that also breaks the
-// "one block cloned N times" look. (In-game the batcher re-bakes the attribute
-// into its own ground AO, so the geometry-side tint is the stage/authoring fix.)
-const VC_KEYS = new Set([
-  'mossStone', 'ruinStone', 'ruinStoneDark', 'ruinStone', 'mud', 'leafLitter',
-  'beachSand', 'barkMoss', 'barkTrop', 'wood', 'woodDark', 'driftWood',
-  'jungleGrass', 'sand', 'sandDark', 'shoreRock',
-]);
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 function vcHash(n, salt = 0) {
   const v = Math.sin(n * 91.7 + salt * 311.7 + 17.3) * 43758.5453;
@@ -86,23 +101,9 @@ function tintAt(x, y, z, key) {
   return [v * (1 + warm), v * (1 - warm * 0.2), v * (1 - warm)];
 }
 
-/** Paint a per-vertex tint from a callback (wet bands / cracks). */
-function paintGradient(geo, fn) {
-  const pos = geo.attributes.position;
-  const col = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const c = fn(pos.getX(i), pos.getY(i), pos.getZ(i), i);
-    col[i * 3] = c[0];
-    col[i * 3 + 1] = c[1];
-    col[i * 3 + 2] = c[2];
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return geo;
-}
-
 /** Ensure a vertex-tinted material key carries a colour attribute. */
 function prepareTint(geo, x = 0, y = 0, z = 0, key = '', tint = null) {
-  if (!VC_KEYS.has(key) || geo.attributes.color) return geo;
+  if (geo.attributes.color) return geo;
   if (tint) {
     if (typeof tint === 'function') gradientTint(geo, tint);
     else paintTint(geo, tint[0], tint[1], tint[2]);
@@ -114,95 +115,80 @@ function prepareTint(geo, x = 0, y = 0, z = 0, key = '', tint = null) {
 
 export const meta = { id: 'shore-rocks', kind: 'world', group: 'shore', label: '岸礁石群 · SHORE ROCKS' };
 
+/** Height of the wet / dry transition line above the model base (m). */
+const TIDE = 0.42;
+
+// ---------------------------------------------------------------------------
+// rock tinting
+// ---------------------------------------------------------------------------
+
 /**
- * Smooth-shaded natural boulder.
+ * Vertex tint for an SDF rock mass: broad mottle + up-facing light / underside shade
+ * (fake cavity AO) + a dark wet band below the tide line with a ragged algae edge +
+ * pale lichen flecks on the dry crowns. All values are ~0.4…1.1 multipliers on the
+ * shared stone textures.
  *
- * `rockGeo()` in detail.js is a flat-shaded icosahedron, which reads as a low-poly crystal
- * boulder at shore scale. This variant keeps the cheap icosahedron topology but:
- *   - jitters the vertices with position-based noise (duplicate face vertices get the same
- *     offset, so the shell stays closed),
- *   - accumulates AREA-weighted smooth normals per welded position, keeping the shaded
- *     silhouette round while the outline stays chipped,
- *   - maps the shore stone texture spherically so the UVs never stretch over a facet,
- *   - applies non-uniform scale so each block is a distinct squashed / elongated rock.
+ * @param {number[]} base dry albedo multiplier
+ * @param {number} wet   brightness factor of fully soaked stone
  */
-function smoothRockGeo(r, { detail = 2, seed = 1, flatten = 0.72, tile = 1.0, lump = 0.22, fine = 0.07, sx = 1, sy = 1, sz = 1, facet = 0.55 } = {}) {
-  const geo = new THREE.IcosahedronGeometry(r, detail);
-  const pos = geo.attributes.position;
-  const v = new THREE.Vector3();
-  const round = (x) => Math.round(x * 1500);
-  const keyOf = (x, y, z) => `${round(x)},${round(y)},${round(z)}`;
-  // vertex jitter (position based, so shared corners move as one)
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const n1 = Math.sin(v.x * 2.9 + v.y * 3.3 + v.z * 3.7 + seed * 5.1);
-    const n2 = Math.sin(v.x * 13.1 - v.y * 11.7 + v.z * 17.3 + seed * 2.7);
-    const n3 = Math.sin(v.x * 33.7 + v.y * 29.1 - v.z * 41.3 + seed * 1.9);
-    const k = 1 + n1 * lump * 0.5 + n2 * fine + n3 * fine * 0.45;
-    v.multiplyScalar(k);
-    pos.setXYZ(i, v.x * sx, v.y * sy * flatten, v.z * sz);
-  }
-  pos.needsUpdate = true;
-  // Blended normals: 62 % area-weighted smooth normal (so the surface reads as one worn
-  // stone) + 38 % own face normal (so the facets keep catching the light like broken rock).
-  const buckets = new Map();
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const faceN = new THREE.Vector3();
-  const triCount = pos.count / 3;
-  const faces = new Float32Array(triCount * 3);
-  for (let t = 0; t < triCount; t++) {
-    const i = t * 3;
-    a.fromBufferAttribute(pos, i);
-    b.fromBufferAttribute(pos, i + 1);
-    c.fromBufferAttribute(pos, i + 2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    faceN.crossVectors(ab, ac).normalize();
-    faces[t * 3] = faceN.x;
-    faces[t * 3 + 1] = faceN.y;
-    faces[t * 3 + 2] = faceN.z;
-    for (const p of [a, b, c]) {
-      const k = keyOf(p.x, p.y, p.z);
-      let acc = buckets.get(k);
-      if (!acc) {
-        acc = new THREE.Vector3();
-        buckets.set(k, acc);
-      }
-      acc.add(faceN);
+function rockTint(base, { wet = 0.5, seed = 0, moss = 0.0, cool = 0.05 } = {}) {
+  const b0 = base[0];
+  const b1 = base[1];
+  const b2 = base[2];
+  return (x, y, z, nx, ny, nz) => {
+    // broad albedo mottle across the mass
+    const m = fbm3(x * 1.15, y * 1.15, z * 1.15, 2, seed) * 0.5 + 0.5;
+    let v = 0.8 + m * 0.26;
+    // fake cavity AO from the surface normal: undersides / crevices fall off hard
+    const up = ny * 0.5 + 0.5;
+    v *= 0.66 + 0.34 * Math.pow(up, 0.55);
+    // horizontal strata shadow bands (coarse albedo, matches the SDF strata ledges)
+    v *= 1 - 0.06 * (Math.sin(y * 13.5 + seed) * 0.5 + 0.5);
+    // ragged wet line: everything below the tide line is soaked dark
+    const line = TIDE + fbm3(x * 2.4, 0.7, z * 2.4, 2, seed + 9) * 0.075;
+    const wetT = smoothstep(line + 0.06, line - 0.16, y);
+    v *= 1 - wetT * (1 - Math.max(0.45, wet));
+    // a slightly darker algae band right at the waterline
+    const band = Math.exp(-(((y - line) / 0.075) ** 2));
+    v *= 1 - band * 0.1 * (0.4 + wetT * 0.6);
+    // sun-bleached crowns
+    v *= 1 + Math.max(0, y - 1.15) * 0.03;
+    // pale lichen flecks on the dry up-facing stone
+    const lic = fbm3(x * 4.6, y * 4.6, z * 4.6, 2, seed + 31);
+    if (lic > 0.42 && wetT < 0.35) v *= 1 + (lic - 0.42) * 0.5;
+    // mossy green push where the caller asked for it (crowns / north faces)
+    let g = v * b1;
+    let r = v * b0;
+    let b = v * b2;
+    if (moss > 0) {
+      const mt = clamp((y - 0.9) / 1.2, 0, 1) * moss;
+      g *= 1 + mt * 0.1;
+      r *= 1 - mt * 0.12;
+      b *= 1 - mt * 0.1;
     }
-  }
-  const normals = new Float32Array(pos.count * 3);
-  const smooth = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    smooth.copy(buckets.get(keyOf(v.x, v.y, v.z))).normalize();
-    const t = Math.floor(i / 3);
-    const nx = smooth.x * (1 - facet) + faces[t * 3] * facet;
-    const ny = smooth.y * (1 - facet) + faces[t * 3 + 1] * facet;
-    const nz = smooth.z * (1 - facet) + faces[t * 3 + 2] * facet;
-    const inv = 1 / Math.hypot(nx, ny, nz);
-    normals[i * 3] = nx * inv;
-    normals[i * 3 + 1] = ny * inv;
-    normals[i * 3 + 2] = nz * inv;
-  }
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  // IcosahedronGeometry already unwraps triangles crossing the longitude seam.
-  // Whole turns keep both sides on the same texel; use metre-scale relief on large rocks.
-  const uv = geo.attributes.uv;
-  const tileSize = tile * 1.6;
-  const turns = Math.max(1, Math.round(TAU * r * (sx + sz) * 0.5 / tileSize));
-  const uOff = vcHash(seed, 1);
-  const vOff = vcHash(seed, 2);
-  for (let i = 0; i < uv.count; i++) {
-    uv.setXY(i, uv.getX(i) * turns + uOff, uv.getY(i) * Math.PI * r * sy * flatten / tileSize + vOff);
-  }
-  uv.needsUpdate = true;
-  return geo;
+    // wet stone trends cooler
+    r *= 1 - wetT * cool * 1.4;
+    b *= 1 + wetT * cool;
+    return [r, g, b];
+  };
 }
+
+/** Moss clump tint (green-biased, dark at the edges, pale where it is thickest). */
+function mossTint(seed) {
+  return (x, y, z, nx, ny) => {
+    const n = fbm3(x * 7.5, y * 7.5, z * 7.5, 2, seed) * 0.5 + 0.5;
+    const up = Math.max(0, ny ? ny * 0.5 + 0.5 : 0.75);
+    // moss is DARK and desaturated: vertex colours ride on top of the moss-stone
+    // albedo, so anything near 1.0 blew out white under sun + bloom (critic P0).
+    const v = Math.min(1, (0.68 + n * 0.34) * (0.7 + 0.3 * up)) * 0.5;
+    // green-dominant, max channel stays <= 0.45 so it can never bloom into a white blob
+    return [v * 0.52, v * 0.8, v * 0.36];
+  };
+}
+
+// ---------------------------------------------------------------------------
+// entry points
+// ---------------------------------------------------------------------------
 
 /** Stage preview: sample layout, then one hero cluster. */
 export function build(ctx) {
@@ -270,239 +256,439 @@ function roughLathe(profile, { segments = 26, seed = 1, amp = 0.09, tile = 1.4 }
   return geo;
 }
 
+// ---------------------------------------------------------------------------
+// the cluster
+// ---------------------------------------------------------------------------
+
 function buildCluster(ctx, item, index) {
   const base = matrixFor(item.x, item.y ?? 0, item.z, 0, item.ry ?? 0, 0, item.s ?? 1);
   const add = placer(ctx, base);
   const rng = makeRNG(4100 + index * 137);
-
-  /** Highest vertex of a boulder shell, so moss / lichen can be placed on its crown. */
-  const apexOf = (geo, x, y, z, ry) => {
-    const p = geo.attributes.position;
-    let best = -Infinity;
-    let bx = 0;
-    let bz = 0;
-    for (let i = 0; i < p.count; i++) {
-      const py = p.getY(i);
-      if (py > best) {
-        best = py;
-        bx = p.getX(i);
-        bz = p.getZ(i);
-      }
-    }
-    return {
-      x: x + bx * Math.cos(ry) + bz * Math.sin(ry),
-      y: y + best,
-      z: z - bx * Math.sin(ry) + bz * Math.cos(ry),
-    };
-  };
+  const stage = ctx.stage === true;
+  // SDF detail resolution: crisp in the isolated stage, cheaper in the map build.
+  const V = stage ? 0.075 : 0.105;
+  const Vsm = stage ? 0.055 : 0.082;
 
   /**
-   * Boulder. By default its measured lowest vertex sits just under the sand line; `cy`
-   * lifts it explicitly so a layer can be embedded in the boulder below. `sx/sy/sz` squash
-   * the shell into an irregular slab so no two blocks share the same silhouette.
+   * Build one SDF rock mass and place it. `parts` are in the mass's own local space,
+   * shifted to (cx, 0, cz) in model space; grooves / cuts are authored local too.
    */
-  const boulder = (key, x, z, r, { detail = 2, flatten = 0.7, seed = 1, sink = 0.03, cy = null, ry = 0, rx = 0, rz = 0, sx = 1, sy = 1, sz = 1, lump = 0.22, facet = 0.55, tile = 1.0 } = {}) => {
-    const geo = smoothRockGeo(r, { detail, flatten, seed, sx, sy, sz, lump, facet, tile });
-    geo.computeBoundingBox();
-    const y = cy === null ? -geo.boundingBox.min.y - sink : cy;
-    const crown = apexOf(geo, x, y, z, ry);
-    // soaked band: everything below ~0.42 m is darker + a touch cooler; dry stone
-    // above the waterline keeps the salt-bleached tone (task item 10 / audit D-28)
-    if (key !== 'mud' && key !== 'beachSand') {
-      const dry = tintAt(x, y + 0.5, z, key);
-      const wetBase = key === 'ruinStoneDark' ? 0.74 : 0.62;
-      paintGradient(geo, (vx, vy, vz) => {
-        const worldY = vy + y;
-        if (worldY > 0.42) return dry;
-        const k = Math.max(0, Math.min(1, worldY / 0.42));
-        const s = wetBase + k * 0.34;
-        return [dry[0] * s, dry[1] * s * 1.01, dry[2] * s * 1.06];
-      });
+  const mass = (key, cx, cz, parts, {
+    grooves = [],
+    cuts = [],
+    subs = [],
+    noise = 0.085,
+    noiseFreq = 1.5,
+    seed = 1,
+    tile = 1.05,
+    k = 0.1,
+    voxel = V,
+    bottom = -0.02,
+    wet = 0.5,
+    base_tint = [1, 1, 1],
+    moss = 0,
+    cool = 0.05,
+    noiseFine = 0.035,
+    noiseFineFreq = 5.0,
+    strata = null,
+    ridge = null,
+    flute = null,
+  } = {}) => {
+    let sdf = partsSdf(parts, k);
+    // carved crevices: smooth-subtract elongated ellipsoids (rotated around Y)
+    for (const s of subs) {
+      const [scx, scy, scz] = s.c;
+      const [srx, sry, srz] = s.r;
+      const yaw = s.yaw || 0;
+      const cy = Math.cos(-yaw);
+      const sy = Math.sin(-yaw);
+      const kk = s.k ?? 0.07;
+      sdf = ((f) => (x, y, z) => {
+        const lx = (x - scx) * cy - (z - scz) * sy;
+        const lz = (x - scx) * sy + (z - scz) * cy;
+        return smax(f(x, y, z), -sdEllipsoid(lx, y - scy, lz, srx, sry, srz), kk);
+      })(sdf);
     }
-    add(key, geo, x, y, z, rx, ry, rz);
-    return crown;
+    for (const g of grooves) sdf = grooveCut(sdf, g[0], g[1], g[2], g[3], { k: g[4] ?? 0.08 });
+    for (const c of cuts) sdf = cutPlane(sdf, c[0], c[1], c[2], c[3]);
+    sdf = noisySdf(sdf, { amp: noise, freq: noiseFreq, oct: 3, seed });
+    // second, finer displacement octave: pitted / pocked rock surface
+    if (noiseFine > 0) sdf = noisySdf(sdf, { amp: noiseFine, freq: noiseFineFreq, oct: 2, seed: seed + 77 });
+    // horizontal strata bands: the layered-sediment ledges every sea rock has
+    if (strata) {
+      const [amp, freq, wob] = strata;
+      const base2 = sdf;
+      sdf = (x, y, z) => base2(x, y, z) +
+        amp * Math.sin(y * freq + fbm3(x * 1.6, 0, z * 1.6, 2, seed + 21) * wob);
+    }
+    // sharp creases: ridged noise carves V-shaped fissures (|n| is 0 along the crease)
+    if (ridge) {
+      const [amp, freq] = ridge;
+      const base2 = sdf;
+      sdf = (x, y, z) => base2(x, y, z) +
+        amp * (Math.abs(fbm3(x * freq, y * freq, z * freq, 2, seed + 43)) - 0.5) * 2;
+    }
+    // vertical wave-cut fluting: ribs running up the stack (the sea erodes a
+    // stack into vertical grooves, which is what stops a smooth ellipsoid union
+    // from reading as a bread loaf)
+    if (flute) {
+      const [famp, fcount] = flute;
+      const base2 = sdf;
+      sdf = (x, y, z) => base2(x, y, z) +
+        famp * Math.sin(Math.atan2(z, x) * fcount + fbm3(x * 1.25, y * 2.6, z * 1.25, 2, seed + 61) * 2.4);
+    }
+    // shift local -> model space
+    const world = (x, y, z) => sdf(x - cx, y, z - cz);
+    // flat base cut (sits on the sand, never dips out of the minY contract)
+    const ground = cutPlane(world, 0, -1, 0, -bottom);
+    // collect bounds from the parts (local) so the sampling box always encloses the rock
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let maxY = -Infinity;
+    for (const p of parts) {
+      if (p.t === 'e') {
+        const [px, py, pz] = p.c;
+        minX = Math.min(minX, px - p.r[0]);
+        maxX = Math.max(maxX, px + p.r[0]);
+        minZ = Math.min(minZ, pz - p.r[2]);
+        maxZ = Math.max(maxZ, pz + p.r[2]);
+        maxY = Math.max(maxY, py + p.r[1]);
+      } else {
+        const [ax, ay, az] = p.a;
+        const [bx, by, bz] = p.b;
+        minX = Math.min(minX, ax - p.r, bx - p.r);
+        maxX = Math.max(maxX, ax + p.r, bx + p.r);
+        minZ = Math.min(minZ, az - p.r, bz - p.r);
+        maxZ = Math.max(maxZ, az + p.r, bz + p.r);
+        maxY = Math.max(maxY, ay + p.r, by + p.r);
+      }
+    }
+    const pad = voxel * 2 + noise * 1.6;
+    const bounds = {
+      min: [cx + minX - pad, -0.1, cz + minZ - pad],
+      max: [cx + maxX + pad, maxY + 0.25 + pad, cz + maxZ + pad],
+    };
+    const geo = rockMesh(ground, bounds, {
+      voxel,
+      tile,
+      seed: seed * 17 + index * 7,
+      color: rockTint(base_tint, { wet, seed: seed * 13 + 5, moss, cool }),
+      margin: pad,
+    });
+    add(key, geo);
+    return { tris: triCount(geo) };
   };
-  /** Moss / lichen mat draped over a crown point (sunk so it hugs the stone). */
-  const moss = (crown, r, seed) => {
-    add('mossStone', smoothRockGeo(r, { detail: 1, flatten: 0.12, seed }), crown.x, crown.y - 0.04, crown.z,
-      0, rng() * TAU, 0);
-    // a smaller satellite patch breaks the "green pancake" outline
-    add('mossStone', smoothRockGeo(r * 0.55, { detail: 0, flatten: 0.14, seed: seed + 40 }),
-      crown.x + 0.16 * Math.cos(seed), crown.y - 0.05, crown.z + 0.14 * Math.sin(seed),
-      0, rng() * TAU, 0.1);
-  };
-  /** Thin irregular ground patch (sand / wet silt / algae) — much better than a smooth blob. */
-  const patch = (key, x, z, rx, rz, ry, seed) => {
-    add(key, smoothRockGeo(1, { detail: 1, flatten: 0.045, seed }), x, 0.012, z, 0, ry, 0, rx, 0.5, rz);
-  };
 
-  // ------------------------------------------------------------------ boulders
-  // Each mass is a chunky main shell plus 2-3 smaller shells grown into its flanks, so the
-  // outline has knolls and shoulders (reef rock) instead of a single round block.
-  // A — tall volcanic stack at the back right.
-  boulder('shoreRock', -1.28, -0.82, 0.98, { detail: 4, flatten: 0.82, seed: 11, sx: 1.0, sz: 0.9, lump: 0.3, facet: 0.55, tile: 0.72 });
-  boulder('shoreRock', -1.3, -0.84, 1.1, { detail: 1, flatten: 0.2, seed: 12, sink: 0.035, sx: 1.2, sz: 1.0, tile: 0.9 });
-  boulder('shoreRock', -0.7, -0.34, 0.55, { detail: 1, flatten: 0.6, seed: 13, cy: 0.42, ry: 0.8, sx: 0.9, sz: 1.1, tile: 0.9 });
-  boulder('ruinStoneDark', -1.34, -0.86, 0.58, { detail: 1, flatten: 0.55, seed: 14, cy: 1.22, ry: 1.3, tile: 0.85 });
-  const crownA = boulder('mossStone', -1.24, -0.78, 0.44, { detail: 1, flatten: 0.4, seed: 15, cy: 1.5, ry: 0.5, tile: 0.85 });
-  // B — pale limestone stack behind the pool, warm dry stone above a wet foot.
-  boulder('ruinStone', 1.44, 0.7, 0.9, { detail: 3, flatten: 0.75, seed: 21, sx: 0.95, sz: 1.05, lump: 0.28, facet: 0.5, tile: 0.72 });
-  boulder('ruinStone', 1.46, 0.72, 0.98, { detail: 1, flatten: 0.16, seed: 22, sink: 0.035, sx: 1.15, sz: 1.0, tile: 0.9 });
-  boulder('ruinStone', 1.02, 0.42, 0.6, { detail: 1, flatten: 0.45, seed: 23, cy: 0.42, ry: 0.6, sx: 1.05, sz: 0.9, tile: 0.9 });
-  const crownB = boulder('ruinStoneDark', 1.4, 0.68, 0.4, { detail: 1, flatten: 0.5, seed: 24, cy: 1.1, ry: 0.8, tile: 0.85 });
-  // C — low wet boulder at the back centre, D — low flat slab at the back right.
-  const crownC = boulder('shoreRock', 0.1, 0.9, 0.85, { detail: 2, flatten: 0.5, seed: 31, sx: 1.2, sz: 0.9, lump: 0.26, facet: 0.5, tile: 0.85 });
-  boulder('mossStone', 0.16, 0.95, 0.42, { detail: 1, flatten: 0.45, seed: 32, cy: 0.55, ry: 1.3, tile: 0.85 });
-  const crownD = boulder('ruinStone', -1.05, 1.12, 0.9, { detail: 2, flatten: 0.35, seed: 41, ry: 0.9, sx: 1.15, sz: 1.0, lump: 0.24, facet: 0.5, tile: 0.85 });
-  boulder('ruinStoneDark', -0.86, 1.2, 0.45, { detail: 1, flatten: 0.4, seed: 42, cy: 0.4, ry: 2.4, tile: 0.9 });
-  // E — small dark boulder in the near corner, as a foreground silhouette.
-  const crownE = boulder('shoreRock', -1.62, -1.12, 0.46, { detail: 1, flatten: 0.55, seed: 51, ry: 1.3, lump: 0.26 });
-  boulder('shoreRock', -1.5, -0.96, 0.3, { detail: 1, flatten: 0.5, seed: 52, cy: 0.38, ry: 0.4 });
+  // --------------------------------------------------------------------
+  // A — tall dark volcanic sea stack (back-left): wide wave-cut base, strata
+  // ledges, an angular main lobe and a sheared summit. Undercut scoops are
+  // subtracted from the front-left / right flanks (the sea has eaten the foot).
+  // --------------------------------------------------------------------
+  mass('ruinStone', -1.18, 0.92, [
+    { t: 'e', c: [-0.1, 0.28, 0.0], r: [1.5, 0.4, 0.95] },
+    { t: 'e', c: [0.88, 0.34, 0.08], r: [0.56, 0.32, 0.5], yaw: 0.6 },
+    { t: 'e', c: [0.0, 0.62, 0.0], r: [1.15, 0.2, 0.78], yaw: 0.2 },
+    { t: 'e', c: [-0.05, 0.98, 0.02], r: [0.88, 0.34, 0.62], yaw: 0.45 },
+    { t: 'e', c: [0.0, 1.52, 0.03], r: [0.72, 0.74, 0.56], yaw: 0.6 },
+    { t: 'e', c: [0.12, 1.98, 0.0], r: [0.52, 0.36, 0.43], yaw: -0.4 },
+    { t: 'e', c: [-0.98, 0.9, -0.05], r: [0.45, 0.4, 0.48], yaw: 1.1 },
+    { t: 'e', c: [-0.2, 0.64, -0.62], r: [0.52, 0.42, 0.44], yaw: 0.5 },
+    { t: 'e', c: [0.74, 1.06, 0.05], r: [0.38, 0.42, 0.42], yaw: -0.9 },
+  ], {
+    seed: 11,
+    tile: 0.9,
+    k: 0.042,
+    wet: 0.42,
+    base_tint: [0.55, 0.58, 0.65],
+    moss: 0.45,
+    subs: [
+      // vertical chimney crevice splitting the front face of the summit
+      { c: [0.3, 1.5, -0.55], r: [0.1, 0.8, 0.34], yaw: 0.35, k: 0.05 },
+      // shallower crack down the left shoulder
+      { c: [-0.9, 0.9, -0.5], r: [0.08, 0.62, 0.3], yaw: -0.45, k: 0.05 },
+      // wave-cut undercut: big concave scoop out of the front-left foot
+      { c: [-1.35, 0.4, -1.45], r: [1.55, 0.52, 1.05], k: 0.08 },
+      // and a smaller scoop on the right flank
+      { c: [1.72, 0.36, -0.55], r: [0.7, 0.46, 1.1], k: 0.08 },
+      // deep fissure cracking the summit block open
+      { c: [0.05, 1.9, -0.2], r: [0.07, 0.42, 0.42], yaw: 1.2, k: 0.04 },
+    ],
+    cuts: [
+      // sheared / broken summit
+      [0.18, 0.97, 0.02, 2.2],
+      // broken facet on the front-right flank
+      [0.6, 0.15, -0.78, 0.98],
+      // flat fracture face on the left flank
+      [-0.9, 0.1, -0.42, 1.55],
+      // steep joint face split off the right shoulder
+      [0.82, 0.42, 0.3, 1.28],
+      // thin slab sheared off the front, leaving a standing edge
+      [0.1, -0.15, -0.99, 0.86],
+    ],
+    noise: 0.145,
+    noiseFreq: 1.6,
+    noiseFine: 0.042,
+    noiseFineFreq: 6.4,
+    strata: [0.03, 13.5, 1.9],
+    ridge: [0.05, 2.1],
+    flute: [0.05, 9],
+  });
 
-  // Dark soaked collars hugging the lower third of the big masses: the wet band.
-  boulder('mud', -1.3, -0.85, 1.08, { detail: 1, flatten: 0.2, seed: 18, sink: 0.04, sx: 1.24, sz: 1.02 });
-  boulder('mud', 1.44, 0.7, 0.96, { detail: 1, flatten: 0.22, seed: 25, sink: 0.04, sx: 1.16, sz: 1.0 });
-  boulder('mud', 0.0, 0.9, 0.85, { detail: 1, flatten: 0.16, seed: 26, sink: 0.035, sx: 1.2, sz: 0.92 });
+  // --------------------------------------------------------------------
+  // B — pale limestone stack (back-right), split by a sheared fracture:
+  // two lobes with a steep crevasse between them; the outer top is cut by
+  // a diagonal break plane and the outer flank is a sheer fracture face.
+  // --------------------------------------------------------------------
+  mass('ruinStone', 1.5, 1.05, [
+    { t: 'e', c: [0.0, 0.26, 0.02], r: [0.92, 0.32, 0.7] },
+    { t: 'e', c: [-0.18, 0.72, 0.03], r: [0.6, 0.46, 0.5], yaw: 0.3 },
+    { t: 'e', c: [-0.25, 1.22, 0.0], r: [0.45, 0.4, 0.4], yaw: 0.7 },
+    { t: 'e', c: [-0.3, 1.55, 0.0], r: [0.3, 0.18, 0.28], yaw: 1.1 },
+    { t: 'e', c: [0.5, 0.62, 0.14], r: [0.44, 0.36, 0.42], yaw: -0.6 },
+    { t: 'e', c: [0.55, 1.0, 0.08], r: [0.3, 0.26, 0.3], yaw: -1.0 },
+    { t: 'e', c: [0.05, 0.28, -0.42], r: [0.42, 0.24, 0.34] },
+  ], {
+    seed: 21,
+    tile: 0.85,
+    k: 0.042,
+    wet: 0.46,
+    base_tint: [0.92, 0.88, 0.79],
+    moss: 0.22,
+    subs: [
+      // deep crevasse between the inner and outer lobes
+      { c: [0.15, 0.95, 0.05], r: [0.09, 0.85, 0.5], yaw: -0.2, k: 0.05 },
+      // saddle: a notch bitten out of the top between the two peaks
+      { c: [-0.05, 1.85, 0.0], r: [0.22, 0.45, 0.35], k: 0.06 },
+    ],
+    cuts: [
+      // diagonal sheared top across the outer lobe
+      [0.45, 0.88, 0, 1.5],
+      // sheer vertical fracture face on the outer flank
+      [1, 0, 0, 0.78],
+      // broken facet across the front of the stack
+      [-0.15, 0.25, -0.95, 0.62],
+      // second, steeper break on the inner lobe
+      [-0.6, 0.55, 0.2, 1.1],
+    ],
+    noise: 0.1,
+    noiseFreq: 1.6,
+    noiseFine: 0.036,
+    noiseFineFreq: 6.2,
+    strata: [0.024, 15.5, 1.7],
+    ridge: [0.038, 2.5],
+    flute: [0.036, 7],
+  });
 
-  // Thin dark cracks running down the crevices between the stacked shells, to deepen the
-  // block joints without adding geometry noise.
-  add('mud', tubeGeo([
-    new THREE.Vector3(-1.66, 0.62, -0.9),
-    new THREE.Vector3(-1.5, 0.8, -0.66),
-    new THREE.Vector3(-1.34, 0.98, -0.44),
-  ], 0.018, { tubularSeg: 8, radialSeg: 3, tile: 0.9 }), 0, 0, 0);
-  add('mud', tubeGeo([
-    new THREE.Vector3(1.82, 0.5, 0.34),
-    new THREE.Vector3(1.7, 0.7, 0.5),
-    new THREE.Vector3(1.6, 0.88, 0.66),
-  ], 0.016, { tubularSeg: 8, radialSeg: 3, tile: 0.9 }), 0, 0, 0);
+  // --------------------------------------------------------------------
+  // C — low dark slab filling the gap between A and B (back-centre)
+  // --------------------------------------------------------------------
+  mass('ruinStone', -0.22, 1.78, [
+    { t: 'e', c: [0, 0.2, 0], r: [0.62, 0.24, 0.4] },
+    { t: 'e', c: [0.34, 0.36, 0.1], r: [0.34, 0.24, 0.3], yaw: 0.8 },
+    { t: 'e', c: [-0.4, 0.26, -0.08], r: [0.3, 0.2, 0.26], yaw: -0.5 },
+  ], {
+    seed: 41, tile: 0.85, k: 0.04, wet: 0.42, base_tint: [0.67, 0.7, 0.77],
+    noise: 0.07, noiseFreq: 2.2, noiseFine: 0.03, noiseFineFreq: 7.0,
+    strata: [0.024, 15.5, 1.6], ridge: [0.036, 2.8], flute: [0.032, 8],
+  });
 
-  // Broken chips that have spalled off A and B and settled on the sand.
-  for (let i = 0; i < 5; i++) {
-    const a = rng() * TAU;
-    const rr = 0.5 + rng() * 0.6;
-    const s = 0.12 + rng() * 0.16;
-    add(i % 2 ? 'ruinStoneDark' : 'shoreRock', smoothRockGeo(s, { detail: 0, flatten: 0.5, seed: 60 + i }),
-      -1.1 + Math.cos(a) * rr, s * 0.45, -0.4 + Math.sin(a) * rr, rng() * 0.4, rng() * TAU, rng() * 0.3);
-  }
+  // --------------------------------------------------------------------
+  // D — front-left wet volcanic boulder, E — front-right pale boulder
+  // --------------------------------------------------------------------
+  mass('ruinStone', -2.05, -1.32, [
+    { t: 'e', c: [0, 0.3, 0], r: [0.46, 0.32, 0.4] },
+    { t: 'e', c: [0.16, 0.5, 0.1], r: [0.3, 0.24, 0.26], yaw: 0.9 },
+  ], {
+    seed: 51, tile: 0.8, k: 0.04, wet: 0.42, base_tint: [0.63, 0.66, 0.72],
+    noise: 0.07, noiseFreq: 2.3, noiseFine: 0.03, noiseFineFreq: 7.2, voxel: Vsm,
+    flute: [0.026, 6],
+  });
 
-  // --------------------------------------------------------------- tide pool
-  // A shallow basin ringed by irregular wet boulders in the foreground: dark water disc,
-  // pale dry rim stones and a dark soaked base (the core wet/dry split of the model).
-  const PX = 0.98;
-  const PZ = -0.55;
-  // low wet rock base the basin is sunk into (stays below the waterline; closes the bowl)
-  boulder('ruinStoneDark', PX, PZ, 1.0, { detail: 2, flatten: 0.12, seed: 3, cy: 0.1, ry: 0.6 });
-  // dark wet silt lining of the basin: rim -> waterline -> basin floor
-  add('mud', roughLathe([
-    [0.75, 0.47], [0.7, 0.43], [0.6, 0.37], [0.42, 0.32], [0.1, 0.29],
-  ], { segments: 24, seed: 5, amp: 0.14 }), PX, 0, PZ);
-  // still water disc — no real water in the model; dark wet silt with a zoomed-up UV reads
-  // as a flat, freshly-wet pool surface just under the rim.
-  const water = new THREE.CircleGeometry(0.62, 22);
+  mass('ruinStone', 2.16, -1.42, [
+    { t: 'e', c: [0, 0.24, 0], r: [0.4, 0.26, 0.34] },
+    { t: 'e', c: [-0.14, 0.42, 0.08], r: [0.24, 0.2, 0.22], yaw: -0.7 },
+  ], {
+    seed: 61, tile: 0.8, k: 0.04, wet: 0.46, base_tint: [0.84, 0.81, 0.74],
+    noise: 0.06, noiseFreq: 2.5, noiseFine: 0.026, noiseFineFreq: 7.4, voxel: Vsm,
+    flute: [0.022, 5],
+  });
+
+  // ------------------------------------------------------------------
+  // tide pool bowl: subtracted from a dedicated low shelf (pool centre
+  // PX/PZ in model space) so the basin walls are actual rock.
+  // ------------------------------------------------------------------
+  const PX = 0.92;
+  const PZ = -0.66;
   {
+    let sdf = partsSdf([
+      { t: 'e', c: [0, 0.24, 0], r: [1.0, 0.26, 0.9] },
+      { t: 'e', c: [0.0, 0.4, 0.58], r: [0.75, 0.26, 0.4] },
+      { t: 'e', c: [-0.7, 0.36, -0.1], r: [0.4, 0.24, 0.6], yaw: 0.8 },
+      { t: 'e', c: [0.72, 0.34, -0.05], r: [0.4, 0.24, 0.55], yaw: -0.6 },
+      { t: 'e', c: [0.05, 0.22, -0.72], r: [0.62, 0.2, 0.3] },
+    ], 0.06);
+    // subtract the bowl (ellipsoid centred above the shelf top)
+    const baseSdf = sdf;
+    sdf = (x, y, z) => {
+      const d = baseSdf(x, y, z);
+      const bx = (x - 0.02) / 0.62;
+      const by = (y - 0.68) / 0.46;
+      const bz = (z - 0.0) / 0.55;
+      const bowl = (Math.sqrt(bx * bx + by * by + bz * bz) - 1) * 0.45;
+      // smooth subtract
+      const k = 0.07;
+      const h = Math.max(k - Math.abs(d + bowl), 0) / k;
+      return Math.max(d, -bowl) + h * h * k * 0.25;
+    };
+    sdf = noisySdf(sdf, { amp: 0.045, freq: 2.2, oct: 3, seed: 33 });
+    sdf = noisySdf(sdf, { amp: 0.018, freq: 6.2, oct: 2, seed: 34 });
+    const world = (x, y, z) => sdf(x - PX, y, z - PZ);
+    const ground = cutPlane(world, 0, -1, 0, 0.02);
+    const pad = 0.16;
+    const geo = rockMesh(ground, {
+      min: [PX - 1.42, -0.1, PZ - 1.32],
+      max: [PX + 1.42, 0.95, PZ + 1.32],
+    }, {
+      voxel: Vsm,
+      tile: 0.7,
+      seed: 71,
+      color: rockTint([0.54, 0.57, 0.63], { wet: 0.42, seed: 77, cool: 0.06 }),
+      margin: pad,
+    });
+    add('ruinStoneDark', geo);
+  }
+
+  // dark wet bottom of the pool bowl (a low slumped disc so the water has a bed)
+  add('mud', roughLathe([
+    [0.44, 0.24], [0.4, 0.21], [0.28, 0.19], [0.06, 0.18],
+  ], { segments: 20, seed: 9, amp: 0.1 }), PX, 0, PZ);
+  // the water itself: a shallow teal disc just under the rim. It used to be a very
+  // dark tint on the dark mud texture, which read as a punched hole from a distance;
+  // a paler wet-sand rim under it makes it read as a real tide pool.
+  {
+    const rim = new THREE.CircleGeometry(0.46, 26);
+    paintTint(rim, 0.86, 0.83, 0.76);
+    add('beachSand', rim, PX, 0.335, PZ, -Math.PI / 2, 0.3, 0);
+    const water = new THREE.CircleGeometry(0.37, 24);
     const uv = water.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 3.4, uv.getY(i) * 3.4);
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 3.2, uv.getY(i) * 3.2);
+    paintTint(water, 0.31, 0.43, 0.45);
+    add('beachSand', water, PX, 0.35, PZ, -Math.PI / 2, 0.3, 0);
   }
-  add('mud', water, PX, 0.345, PZ, -Math.PI / 2, 0, 0);
-  // a couple of algae strands drifting at the pool edge (narrow, so they read as weed)
-  for (const [ax, az] of [[PX - 0.2, PZ + 0.26], [PX + 0.24, PZ - 0.1]]) {
-    add('broadleafDark', leafQuad(0.2, 0.07, 'vine'), ax, 0.35, az, -Math.PI / 2, rng() * TAU, 0);
-  }
-  // irregular boulder ring around the basin: pale dry limestone on the far side, dark wet
-  // stone and moss on the near side. Sizes / heights vary so it never reads as a bowl.
-  for (let i = 0; i < 9; i++) {
-    const a = 0.2 + (i / 9) * TAU;
-    const near = a > 3.1 && a < 5.7;
-    const rr = 0.86 + rng() * 0.1;
-    const s = near ? 0.24 + rng() * 0.08 : 0.3 + rng() * 0.13;
-    const key = near ? (i % 2 ? 'ruinStoneDark' : 'shoreRock') : i % 3 === 0 ? 'mossStone' : 'ruinStone';
-    add(key, smoothRockGeo(s, { detail: i === 2 || i === 6 ? 2 : 1, flatten: near ? 0.5 : 0.58, seed: 70 + i }),
-      PX + Math.cos(a) * rr, (near ? 0.16 : 0.26) + rng() * 0.07, PZ + Math.sin(a) * rr,
-      rng() * 0.3, rng() * TAU, rng() * 0.3);
-  }
-  // small wet stones right at the waterline
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * TAU + 0.5;
-    add('ruinStoneDark', smoothRockGeo(0.09 + rng() * 0.04, { detail: 0, flatten: 0.5, seed: 86 + i }),
-      PX + Math.cos(a) * 0.72, 0.3 + rng() * 0.03, PZ + Math.sin(a) * 0.72, 0, rng() * TAU, 0);
+  // a couple of algae strands drifting at the pool edge
+  for (const [ax, az] of [[PX - 0.24, PZ + 0.26], [PX + 0.26, PZ - 0.1]]) {
+    add('broadleafDark', leafQuad(0.24, 0.09, 'vine'), ax, 0.36, az, -Math.PI / 2, rng() * TAU, 0);
   }
 
-  // ------------------------------------------------------------ moss & lichen
-  moss(crownA, 0.27, 101);
-  moss(crownB, 0.22, 102);
-  moss(crownC, 0.2, 103);
-  moss(crownD, 0.23, 104);
-  moss(crownE, 0.16, 105);
+  // ------------------------------------------------------------------
+  // mossy crowns (SDF clumps so the edges are ragged, not pancakes)
+  // ------------------------------------------------------------------
+  // flat moss / lichen cushions draped over a rock crown — cheap ragged discs that
+  // hug the surface instead of the old lumpy "pancakes".
+  const mossClump = (x, y, z, r, seed, flat = 0.2) => {
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const px = p.getX(i);
+      const py = p.getY(i);
+      const pz = p.getZ(i);
+      const n = 0.5 + (vcHash(i * 0.31 + seed, 2) * 0.5 + 0.5) * 0.95;
+      p.setXYZ(i, px * r * n, py * r * flat * n, pz * r * 0.82 * n);
+    }
+    p.needsUpdate = true;
+    geo.computeVertexNormals();
+    // Tint with the real normals: gradientTint() only passes (x, y, z, index), so the
+    // old call fed the vertex INDEX in as `ny` and produced enormous vertex colours —
+    // the glowing white blobs seen around the shore rocks in game.
+    const nor = geo.attributes.normal;
+    const tint = mossTint(seed);
+    const col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const cc = tint(p.getX(i), p.getY(i), p.getZ(i), nor.getX(i), nor.getY(i));
+      col[i * 3] = cc[0];
+      col[i * 3 + 1] = cc[1];
+      col[i * 3 + 2] = cc[2];
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    add('mossStone', geo, x, y - r * flat * 0.55, z, 0, vcHash(seed, 7) * TAU, 0);
+  };
+  // several small overlapping cushions per crown instead of one big disc: a single
+  // flat ellipse sunk into the rock read as a dark crater from above.
+  mossClump(-1.18, 2.26, 0.86, 0.24, 101, 0.3);
+  mossClump(-0.86, 2.23, 0.98, 0.2, 111, 0.3);
+  mossClump(-1.3, 2.21, 1.06, 0.16, 112, 0.3);
+  mossClump(-1.7, 1.19, 0.55, 0.17, 102, 0.3);
+  mossClump(-1.55, 1.15, 0.66, 0.13, 113, 0.3);
+  mossClump(1.14, 1.67, 1.02, 0.19, 103, 0.3);
+  mossClump(1.3, 1.63, 1.1, 0.14, 114, 0.3);
+  mossClump(0.88, 0.71, -0.06, 0.17, 104, 0.3);
+  mossClump(1.02, 0.69, -0.16, 0.12, 115, 0.3);
+  mossClump(-0.22, 0.51, 1.78, 0.13, 105, 0.3);
 
-  // ------------------------------------------------- wet skirt / wet stone band
-  // dark silt patches where the boulders meet the sand (the wet band)
-  patch('mud', -1.28, -0.72, 1.28, 1.0, 0.4, 110);
-  patch('mud', 1.32, 0.62, 0.9, 0.76, 1.1, 111);
-  patch('mud', -1.05, 1.1, 0.88, 0.68, 2.2, 112);
-  patch('mud', 1.0, -0.55, 1.1, 0.95, 0.7, 113);
-  patch('mud', -1.6, -1.1, 0.55, 0.48, 1.7, 114);
-  // pale wet limestone chunks half sunk at the waterline
-  for (let i = 0; i < 5; i++) {
-    const a = rng() * TAU;
-    add(i % 2 ? 'ruinStoneDark' : 'ruinStone', smoothRockGeo(0.18 + rng() * 0.12, { detail: 1, flatten: 0.24, seed: 120 + i }),
-      -1.2 + Math.cos(a) * 0.98, 0.05, -0.6 + Math.sin(a) * 0.88, 0, rng() * TAU, 0);
-  }
-
-  // ------------------------------------------------------------- sand & puddles
-  patch('beachSand', 0.0, -1.55, 1.0, 0.6, 0.3, 140);
-  patch('beachSand', -1.9, 0.35, 0.7, 0.55, 1.9, 141);
-  patch('beachSand', 1.55, -1.15, 0.6, 0.5, 0.8, 142);
+  // ------------------------------------------------------------------
+  // wet skirt: the old flat silt patches are gone — seen through the transparent
+  // water they read as loose paper plates around the stack. The wet band in the
+  // vertex colour grounds the rock instead.
   // small wet puddles on the sand just above the waterline
-  for (const [px, pz, pr] of [[0.2, -1.35, 0.22], [1.55, 0.05, 0.17]]) {
-    add('mud', new THREE.CircleGeometry(pr, 16), px, 0.036, pz, -Math.PI / 2, 0, 0);
+  for (const [px, pz, pr] of [[-0.3, -1.7, 0.2], [1.9, -0.15, 0.16], [-2.3, -0.6, 0.14]]) {
+    const pud = new THREE.CircleGeometry(pr, 16);
+    paintTint(pud, 0.42, 0.44, 0.44);
+    add('mud', pud, px, 0.036, pz, -Math.PI / 2, 0, 0);
   }
 
-  // -------------------------------------------------------- barnacles & shells
-  // barnacle crust mats on the wet lower flanks + individual cone shells on top
-  for (let i = 0; i < 4; i++) {
-    const a = 1.0 + i * 1.4;
-    add('ruinStone', smoothRockGeo(0.14 + rng() * 0.05, { detail: 0, flatten: 0.14, seed: 125 + i }),
-      -1.25 + Math.cos(a) * 1.02, 0.2 + rng() * 0.12, -0.8 + Math.sin(a) * 0.98, 0, rng() * TAU, 0);
+  // ------------------------------------------------------------------
+  // chips, pebbles and spalled blocks around the feet
+  // ------------------------------------------------------------------
+  for (let i = 0; i < 6; i++) {
+    const a = vcHash(i, 61) * TAU;
+    const rr = 0.9 + vcHash(i, 62) * 1.1;
+    const s = 0.1 + vcHash(i, 63) * 0.14;
+    chip(add, i % 2 ? 'ruinStoneDark' : 'ruinStone', Math.cos(a) * rr, -0.15 + Math.sin(a) * rr, s,
+      i % 3 ? 1 : 2, 150 + i, stage && i < 2);
   }
+  for (let i = 0; i < 7; i++) {
+    const a = vcHash(i, 64) * TAU;
+    const rr = 0.6 + vcHash(i, 65) * 1.3;
+    const s = 0.045 + vcHash(i, 66) * 0.07;
+    chip(add, i % 3 === 0 ? 'ruinStone' : 'ruinStoneDark', Math.cos(a) * rr, -0.4 + Math.sin(a) * rr, s, 0, 160 + i, false);
+  }
+
+  // ------------------------------------------------------------------
+  // barnacle crusts + individual shells
+  // ------------------------------------------------------------------
   const barnacle = (x, y, z, s = 1) => {
     add('ruinStone', cylGeo(0.007 * s, 0.028 * s, 0.02 * s, { radial: 4 }),
       x, y, z, (rng() - 0.5) * 0.5, rng() * TAU, (rng() - 0.5) * 0.5);
   };
+  // crust clusters hugging the wet band of A and B
+  for (let i = 0; i < 5; i++) {
+    const a = 1.0 + i * 1.15;
+    const bx = -1.15 + Math.cos(a) * 1.28;
+    const bz = 0.9 + Math.sin(a) * 0.98;
+    for (let k = 0; k < 4; k++) {
+      add('ruinStone', sphereGeo(0.035 + rng() * 0.03, { segW: 6, segH: 5, tile: 1 }),
+        bx + (rng() - 0.5) * 0.16, 0.16 + rng() * 0.26, bz + (rng() - 0.5) * 0.16,
+        0, rng() * TAU, 0, 1, 0.5, 1);
+    }
+  }
   for (let i = 0; i < 6; i++) {
     const a = 1.4 + i * 0.62;
-    barnacle(-1.3 + Math.cos(a) * 1.18, 0.1 + rng() * 0.42, -0.82 + Math.sin(a) * 1.15, 0.9 + rng() * 0.6);
+    barnacle(-1.15 + Math.cos(a) * 1.33, 0.1 + rng() * 0.3, 0.9 + Math.sin(a) * 1.05, 0.9 + rng() * 0.6);
   }
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * TAU + 0.4;
-    barnacle(PX + Math.cos(a) * 0.95, 0.3 + rng() * 0.14, PZ + Math.sin(a) * 0.95, 0.8 + rng() * 0.4);
+    barnacle(PX + Math.cos(a) * 0.82, 0.3 + rng() * 0.12, PZ + Math.sin(a) * 0.82, 0.8 + rng() * 0.4);
   }
   for (let i = 0; i < 4; i++) {
     const a = 2.2 + i * 0.7;
-    barnacle(1.42 + Math.cos(a) * 0.84, 0.1 + rng() * 0.3, 0.72 + Math.sin(a) * 0.82, 0.8 + rng() * 0.4);
-  }
-  for (let i = 0; i < 3; i++) {
-    barnacle(0.1 + (rng() - 0.5) * 0.85, 0.16 + rng() * 0.12, 0.9 + (rng() - 0.5) * 0.55, 0.8 + rng() * 0.3);
-  }
-  // a few small limpets / shells lying on the wet sand
-  for (let i = 0; i < 3; i++) {
-    const a = rng() * TAU;
-    const rr = 0.5 + rng() * 1.2;
-    add('beachSand', cylGeo(0.004, 0.03, 0.018, { radial: 5 }),
-      0.1 + Math.cos(a) * rr, 0.035, -0.2 + Math.sin(a) * rr, 1.25 + rng() * 0.3, rng() * TAU, 0);
+    barnacle(1.5 + Math.cos(a) * 0.86, 0.12 + rng() * 0.24, 1.05 + Math.sin(a) * 0.72, 0.8 + rng() * 0.4);
   }
 
-  // ------------------------------------------------------------------- pebbles
-  for (let i = 0; i < 6; i++) {
-    const a = rng() * TAU;
-    const rr = 0.55 + rng() * 1.0;
-    const s = 0.05 + rng() * 0.08;
-    add(i % 3 === 0 ? 'ruinStone' : 'ruinStoneDark', smoothRockGeo(s, { detail: 0, flatten: 0.55, seed: 150 + i }),
-      Math.cos(a) * rr, s * 0.42, -0.2 + Math.sin(a) * rr, 0, rng() * TAU, 0);
-  }
-
-  // -------------------------------------------------------------------- sedge
-  // salt-grass / sedge tufts growing out of the cracks between the boulders.
+  // ------------------------------------------------------------------
+  // sedge / salt-grass tufts growing out of the cracks
+  // ------------------------------------------------------------------
   const _v = new THREE.Vector3();
   const _e = new THREE.Euler();
   const _q = new THREE.Quaternion();
@@ -518,47 +704,108 @@ function buildCluster(ctx, item, index) {
     for (let i = 0; i < count; i++) {
       const az = r() * TAU;
       const tilt = 1.02 + r() * 0.5;
-      const len = 0.42 + r() * 0.55;
-      blade(r() < 0.32 ? 'broadleaf' : 'broadleafDark', r() < 0.68 ? 'banana' : 'fern',
-        x + (r() - 0.5) * 0.24, y, z + (r() - 0.5) * 0.24, len, 0.06 + r() * 0.06, az, tilt);
+      const len = 0.4 + r() * 0.55;
+      blade(r() < 0.3 ? 'broadleaf' : 'broadleafDark', r() < 0.66 ? 'banana' : 'fern',
+        x + (r() - 0.5) * 0.26, y, z + (r() - 0.5) * 0.26, len, 0.06 + r() * 0.06, az, tilt);
     }
   };
-  tuft(-0.45, 0.05, -1.05, 10, 501);  // crack between the tall outcrop and the open sand
-  tuft(1.75, 0.08, -1.05, 9, 502);    // beside the pool on the open sand
-  tuft(0.55, 0.42, 1.15, 8, 503);     // crevice between the two back boulders
-  tuft(-2.05, 0.03, -0.55, 7, 504);   // behind the tall outcrop
-  // a little beach morning-glory creeper spilling over the pool rim towards the camera
+  tuft(-0.3, 0.1, -0.8, 11, 501);   // crack between the tall outcrop and the pool shelf
+  tuft(1.95, 0.12, -0.9, 9, 502);   // beside the pool on the open sand
+  tuft(0.35, 0.32, 1.42, 9, 503);   // crevice between the two back masses
+  tuft(-2.5, 0.06, -0.6, 8, 504);   // behind the front-left boulder
+  tuft(0.05, 0.62, 0.35, 6, 505);   // ledge crack high on the back mass
+  tuft(1.42, 0.74, 0.35, 6, 506);   // crevice between the limestone lobes
+  // a little beach morning-glory creeper spilling over the pool rim
   for (let i = 0; i < 6; i++) {
     const a = 3.1 + i * 0.34;
-    add(i % 2 ? 'broadleaf' : 'broadleafDark', leafQuad(0.28 + rng() * 0.1, 0.19, 'broad'),
-      PX + Math.cos(a) * 0.98, 0.48 + (rng() - 0.5) * 0.05, PZ + Math.sin(a) * 0.98,
+    add(i % 2 ? 'broadleaf' : 'broadleafDark', leafQuad(0.26 + rng() * 0.1, 0.18, 'broad'),
+      PX + Math.cos(a) * 0.92, 0.5 + (rng() - 0.5) * 0.06, PZ + Math.sin(a) * 0.92,
       -1.2 + rng() * 0.3, a + Math.PI / 2, (rng() - 0.5) * 0.4);
   }
 
-  // --------------------------------------------------------------- seaweed bits
-  // dark weed strands washed against the wet rock band
-  for (let i = 0; i < 8; i++) {
+  // ------------------------------------------------------------------
+  // seaweed washed against the wet rock band
+  // ------------------------------------------------------------------
+  for (let i = 0; i < 10; i++) {
     const a = 0.2 + rng() * TAU;
-    add('broadleafDark', leafQuad(0.32 + rng() * 0.24, 0.1 + rng() * 0.05, 'vine'),
-      -0.6 + Math.cos(a) * (0.95 + rng() * 0.7), 0.03 + rng() * 0.05, -0.5 + Math.sin(a) * (0.95 + rng() * 0.7),
+    add('broadleafDark', leafQuad(0.3 + rng() * 0.26, 0.09 + rng() * 0.05, 'vine'),
+      -0.7 + Math.cos(a) * (1.0 + rng() * 0.9), 0.03 + rng() * 0.05, -0.3 + Math.sin(a) * (1.0 + rng() * 0.9),
       -Math.PI / 2 + (rng() - 0.5) * 0.25, rng() * TAU, (rng() - 0.5) * 0.3);
   }
 
-  // ---------------------------------------------------------------- wood chips
+  // ------------------------------------------------------------------
   // a couple of bleached driftwood splinters jammed between the stones
+  // ------------------------------------------------------------------
   for (let i = 0; i < 2; i++) {
     const a = rng() * TAU;
-    const rr = 0.9 + rng() * 0.8;
+    const rr = 1.0 + rng() * 0.8;
     add('driftWood', plateGeo(0.16 + rng() * 0.24, 0.05 + rng() * 0.04, 0.035, { bevel: 0.008, tile: 1 }),
       Math.cos(a) * rr, 0.03 + rng() * 0.025, -0.2 + Math.sin(a) * rr, (rng() - 0.5) * 0.25, rng() * TAU, (rng() - 0.5) * 0.2);
   }
 
-  // ------------------------------------------------------------------- dust
-  // dry sand dust banked against the wet base to separate wet and dry bands
+  // ------------------------------------------------------------------
+  // dry sand dust banked against the wet base (separates the two bands)
+  // ------------------------------------------------------------------
   for (let i = 0; i < 4; i++) {
     const a = rng() * TAU;
-    const rr = 0.8 + rng() * 0.8;
+    const rr = 0.9 + rng() * 0.9;
     add('beachSand', sphereGeo(0.16 + rng() * 0.12, { segW: 10, segH: 8, tile: 2.2 }),
       Math.cos(a) * rr, 0.02, -0.2 + Math.sin(a) * rr, 0, rng() * TAU, 0, 1, 0.2, 1);
+  }
+
+  // ------------------------------------------------------------------
+  // small helpers used above
+  // ------------------------------------------------------------------
+  function patch(key, x, z, rx, rz, ry, seed) {
+    // sunk below the waterline and shrunk: these are wet silt on the seabed around
+    // the stack, not flat plates sitting on top of the sea surface.
+    add(key, smoothPatch(rx * 0.55, rz * 0.55, seed), x, -0.05, z, 0, ry, 0);
+  }
+
+  /** Thin irregular ground patch (sand / wet silt / algae) — cheap flattened disc. */
+  function smoothPatch(rx, rz, seed) {
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    const p = geo.attributes.position;
+    const r = makeRNG(seed);
+    for (let i = 0; i < p.count; i++) {
+      const px = p.getX(i);
+      const py = p.getY(i);
+      const pz = p.getZ(i);
+      const n = 0.78 + (vcHash(i * 0.37 + seed, 2) * 0.5 + 0.5) * 0.4;
+      p.setXYZ(i, px * rx * n, py * 0.06 * n, pz * rz * n);
+    }
+    p.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    geo.translate(0, -geo.boundingBox.min.y + 0.001, 0);
+    void r;
+    return geo;
+  }
+
+  /** Spalled chip / pebble: small SDF rock (or a cheap icosahedron in the map build). */
+  function chip(addFn, key, x, z, r, detail, seed, useSdf) {
+    if (useSdf) {
+      const sdf = noisySdf(partsSdf([{ t: 'e', c: [0, 0, 0], r: [r, r * 0.62, r * 0.85] }], r * 0.3),
+        { amp: r * 0.4, freq: 2.6 / Math.max(0.05, r), oct: 2, seed });
+      const geo = rockMesh(sdf, { min: [-r * 1.6, -r, -r * 1.5], max: [r * 1.6, r, r * 1.5] }, {
+        voxel: Math.max(0.035, r * 0.28), tile: 0.9, seed, margin: r * 0.3,
+        color: rockTint([1, 1, 1], { wet: 0.45, seed, cool: 0.05 }),
+      });
+      geo.computeBoundingBox();
+      addFn(key, geo, x, -geo.boundingBox.min.y + 0.005, z);
+    } else {
+      const g = sphereGeo(r, { segW: 7, segH: 5, tile: 0.9 });
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const jx = vcHash(i * 3.1 + seed, 1) - 0.5;
+        const jy = vcHash(i * 5.7 + seed, 2) - 0.5;
+        const jz = vcHash(i * 7.3 + seed, 3) - 0.5;
+        p.setXYZ(i, p.getX(i) * (1 + jx * 0.5), p.getY(i) * 0.5 * (1 + jy * 0.5), p.getZ(i) * (1 + jz * 0.5));
+      }
+      p.needsUpdate = true;
+      g.computeVertexNormals();
+      g.computeBoundingBox();
+      addFn(key, g, x, -g.boundingBox.min.y + 0.005, z, 0, vcHash(seed, 9) * TAU, 0);
+    }
   }
 }

@@ -24,6 +24,7 @@
  * share the exact same bones.
  */
 import * as THREE from 'three';
+import { clamp } from '../../../../utils.js';
 import { GOLD, growCurve, makeBranch, sampleBranch, fitInEnvelope, indexAtPd } from './skeleton.js';
 import { randUnit, range, intRange, vnoise3 } from './rng-noise.js';
 
@@ -335,15 +336,34 @@ export function genIslandGiant(rng, spec) {
   // GT shellFill (vegetation-tree.js:303-366) simplified: no nearest-twig search, the
   // points are pure ellipsoid samples + a two-octave noise "sky window" field, then the
   // leaf mesher hangs 1-3 cards off each surviving point.
+  //
+  // A perfectly smooth ellipsoid is the single biggest reason a canopy reads as a
+  // "broccoli dome" at 15-40 m. Two extra fields break it up: an azimuthal *lobe* term
+  // (3 + 5 harmonics, so the crown grows as a handful of mushroom clumps) and the
+  // existing clump/noise rejection (sky windows). Lobe factors stay <= 1, so no card can
+  // ever poke outside the leafR envelope documented in ./variants.js.
   const shell = [];
   const wanted = spec.shell.points;
+  const lobePh = rng() * TAU;
   for (let i = 0; i < wanted * 4 && shell.length < wanted; i++) {
     randUnit(rng, _tmp);
     if (_tmp.y < spec.shell.minY) continue; // no shell under the crown
     const f = range(rng, 0.9, 1.005);
-    const px = env.c.x + _tmp.x * env.r.x * f;
+    const az = Math.atan2(_tmp.z, _tmp.x);
+    // lobe fades out near the zenith: a strong azimuthal wobble at the very top turned the
+    // crown into a wreath of clumps, while the mid/lower crown is where a lobed silhouette
+    // reads as several canopy clumps instead of one ellipsoid
+    const raw = clamp(
+      0.93
+        + 0.05 * Math.sin(3 * az + lobePh)
+        + 0.03 * Math.sin(5 * az + lobePh * 1.7 + 1.3),
+      0.78,
+      1
+    );
+    const lobe = 1 - (1 - raw) * (0.32 + 0.68 * (1 - Math.abs(_tmp.y)));
+    const px = env.c.x + _tmp.x * env.r.x * f * lobe;
     const py = env.c.y + _tmp.y * env.r.y * f;
-    const pz = env.c.z + _tmp.z * env.r.z * f;
+    const pz = env.c.z + _tmp.z * env.r.z * f * lobe;
     if (shellNoise(px, py, pz, spec.seed, spec.shell.noise) < spec.shell.clump) continue;
     shell.push({ p: new THREE.Vector3(px, py, pz), n: new THREE.Vector3(_tmp.x, _tmp.y, _tmp.z) });
   }

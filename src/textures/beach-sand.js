@@ -1,352 +1,164 @@
-/**
+﻿/**
  * SANDSTRIKE // beach sand texture set  (lib.beachSand)
  *
  * Used by materials: beachSand (island shoreline / shallow beach strips)
  *
- * Coral-white to pale-gold tropical beach sand, NOT the desert dune set:
- *   - much finer grain (per-pixel speckle + only faint water-lain ripples)
- *   - damp / wet tonal bands driven by a low-frequency moisture field, with the
- *     wet patches glossier in the roughness map
- *   - crushed shell hash: tiny arced shell rims, chips and a few small scallops
- *   - a handful of small rounded pebbles and coral bits
+ * Coral-white to pale-gold tropical sand — NOT the desert dune set and, above
+ * all, NOT dried mud: everything here is fine-grained, soft-edged and sorted.
  *
- * 1024 px = 3 m of shoreline (ISLAND_ASSETS.md 3.1).
+ *   - fine sand body: two grain scales + mica glints, no hard blobs
+ *   - wind ripples (~9 cm wavelength, meandering crests) and a finer crossing
+ *     swash ripple set, with grain sorting: crests finer/paler, troughs darker
+ *     and coarser (that is what makes real beach sand read)
+ *   - crushed shell hash concentrated in the ripple troughs + a few readable
+ *     scallop / cowrie flakes, small rounded pebbles and coral chips
+ *   - damp / wet tonal bands from a smooth moisture field, plus a curved
+ *     swash line where the last tide left a wet, shell-rich strand
+ *   - wet sand is darker and much glossier in the roughness map
+ *
+ * 1024 px = 3 m of shoreline (ISLAND_ASSETS.md §3.1) => ~2.9 mm/px.
  *
  * Texture set contract:
  *   map            albedo        sRGB
- *   normalMap      tangent space  linear (Sobel from a 512px height canvas)
+ *   normalMap      tangent space  linear (Sobel from a 1024 px height canvas)
  *   roughnessMap   linear
  *
  * Everything here is drawn with Canvas2D at load time.
  */
-import { clamp, lerp, makeRNG } from '../utils.js';
+import { clamp, lerp, makeRNG, smoothstep } from '../utils.js';
 import {
-  TAU, ctxOf, el, grayCanvas, hash2, normalFromHeightCanvas, overlayGrain, overlayNoise,
-  textureFromCanvas, tileFbm, wrapDraw,
+  TAU, ctxOf, el, grayCanvas, hash2, normalFromHeightCanvas, textureFromCanvas, tileFbm, wrapDraw,
 } from './core.js';
 
-const S = 1024;         // albedo size
-const BASE = 512;       // low-frequency field resolution (upscaled, then detailed)
-const HS = 512;         // height / normal source size
-const ROUGH = 512;      // roughness map size
-const STRENGTH = 1.8;
+const S = 1024;      // albedo + height size (fine grain needs native res)
+const ROUGH = 512;   // roughness is low frequency -> half res is plenty
+const STRENGTH = 2.2;
 
-const PEBBLE_COUNT = 95;
-const SHELL_COUNT = 300;
-const BIG_SHELL_COUNT = 9;
+/** coral white -> dry gold -> damp -> wet sand (sRGB) */
+const DRY_HI = [241, 231, 205];
+const DRY_LO = [206, 191, 158];
+const DAMP = [180, 164, 130];
+const WET = [138, 127, 102];
+const WET_DEEP = [106, 98, 79];
+const SHELL_WARM = [246, 234, 214];
+const SHELL_ROSE = [238, 214, 200];
 
-/** coral-white -> pale gold -> damp sand -> wet sand ramps (sRGB) */
-const DRY_HI = [247, 239, 219];
-const DRY_LO = [201, 183, 147];
-const DAMP_HI = [176, 160, 122];
-const WET_LO = [114, 106, 80];
+/** Meandering ripple field, tileable (all frequencies are integers per tile). */
+function rippleAt(u, v) {
+  const warpA = tileFbm(u * 2, v * 2, 2, 1201) - 0.5;
+  const warpB = tileFbm(u * 2, v * 4, 2, 1409) - 0.5;
+  // integer u/v coefficients keep the field seamless across the tile border
+  return Math.sin((v * 31 + u * 2 + warpA * 3.4 + warpB * 1.4) * TAU);
+}
 
-/** shared decoration layout so albedo / height / roughness stay in register */
+/** Finer crossing set left by the swash: short, chopped-up ripples. */
+function swashAt(u, v) {
+  const warp = tileFbm(u * 4, v * 4, 2, 1709) - 0.5;
+  return Math.sin((u * 17 + v * 47 + warp * 3.2) * TAU);
+}
+
+/** Moisture field: 0 dry .. 1 saturated. Smooth, never blobby. */
+function moistureAt(u, v) {
+  return tileFbm(u, v, 3, 511) * 0.72 + tileFbm(u * 2, v * 2, 2, 733) * 0.28;
+}
+
+/** Wind-blown tonal drift (shell-poor / shelly stretches along the beach). */
+function shellinessAt(u, v) {
+  return tileFbm(u * 2 + 0.3, v * 2 - 0.17, 3, 907);
+}
+
+/** Shared decoration layout so albedo / height / roughness stay in register. */
 function buildDetail(rng) {
-  const pebbles = [];
-  for (let i = 0; i < PEBBLE_COUNT; i++) {
-    pebbles.push({
-      x: rng() * S,
-      y: rng() * S,
-      r: 1.6 + rng() * 4.0,
-      squash: 0.55 + rng() * 0.5,
+  const shells = [];
+  for (let i = 0; i < 1500; i++) {
+    const x = rng() * S;
+    const y = rng() * S;
+    // shell hash settles in the ripple troughs and in the swash strand
+    const trough = 0.5 - 0.5 * rippleAt(x / S, y / S);
+    const shelly = shellinessAt(x / S, y / S);
+    const wet = moistureAt(x / S, y / S);
+    const pick = rng();
+    if (pick > 0.34 + trough * 0.42 + shelly * 0.28 + (wet > 0.6 ? 0.12 : 0)) continue;
+    shells.push({
+      x, y,
+      r: 0.9 + rng() * 2.9,
       rot: rng() * TAU,
+      kind: rng() < 0.42 ? 'arc' : rng() < 0.72 ? 'flake' : 'chip',
+      rose: rng() > 0.76,
       tone: rng(),
-      coral: rng() > 0.72,
     });
   }
-  const shells = [];
-  for (let i = 0; i < SHELL_COUNT; i++) {
-    shells.push({
-      x: rng() * S,
-      y: rng() * S,
-      r: 2.1 + rng() * 6.6,
+  const flakes = [];
+  for (let i = 0; i < 46; i++) {
+    flakes.push({
+      x: 30 + rng() * (S - 60),
+      y: 30 + rng() * (S - 60),
+      r: 5 + rng() * 9,
       rot: rng() * TAU,
-      kind: rng() < 0.5 ? 'arc' : rng() < 0.78 ? 'chip' : 'rim',
-      pink: rng() > 0.6,
+      rose: rng() > 0.6,
       tone: rng(),
     });
   }
   const big = [];
-  for (let i = 0; i < BIG_SHELL_COUNT; i++) {
+  for (let i = 0; i < 4; i++) {
     big.push({
       x: 60 + rng() * (S - 120),
       y: 60 + rng() * (S - 120),
-      r: 10 + rng() * 17,
+      r: 9 + rng() * 9,
       rot: rng() * TAU,
       tone: rng(),
     });
   }
-  // a handful of larger, readable shell flakes
-  const flakes = [];
-  for (let i = 0; i < 26; i++) {
-    flakes.push({
-      x: 40 + rng() * (S - 80),
-      y: 40 + rng() * (S - 80),
-      r: 6 + rng() * 7,
+  const pebbles = [];
+  for (let i = 0; i < 58; i++) {
+    pebbles.push({
+      x: rng() * S,
+      y: rng() * S,
+      r: 1.4 + rng() * 3.6,
+      squash: 0.5 + rng() * 0.5,
       rot: rng() * TAU,
-      pink: rng() > 0.55,
       tone: rng(),
+      coral: rng() > 0.7,
     });
   }
-  return { pebbles, shells, big, flakes };
-  return { pebbles, shells, big };
-}
-
-/** Fine per-pixel sand field + moisture mask. Painted at BASE, upscaled to S. */
-function drawBase() {
-  const c = el(BASE, BASE);
-  const ctx = ctxOf(c);
-  const img = ctx.createImageData(BASE, BASE);
-  const d = img.data;
-  let i = 0;
-  for (let y = 0; y < BASE; y++) {
-    const v = y / BASE;
-    for (let x = 0; x < BASE; x++) {
-      const u = x / BASE;
-      const moisture = tileFbm(u, v, 3, 511);            // low freq damp patches
-      const tone = tileFbm(u, v, 4, 133);                // general tonal drift
-      const coral = tileFbm(u, v, 3, 907);               // coral/shelly patches
-      const wet = clamp((moisture - 0.47) * 2.5, 0, 1);  // 0 dry .. 1 wet
-      const t = clamp(0.38 + (tone - 0.5) * 0.8, 0, 1);
-      // dry ramp
-      let r = lerp(DRY_LO[0], DRY_HI[0], t);
-      let g = lerp(DRY_LO[1], DRY_HI[1], t);
-      let b = lerp(DRY_LO[2], DRY_HI[2], t);
-      // damp ramp pulled darker + greyer
-      const dm = clamp((1 - t) * 0.7, 0, 1) * 0.9 + wet * 0.1;
-      const dr = lerp(DAMP_HI[0], WET_LO[0], dm);
-      const dg = lerp(DAMP_HI[1], WET_LO[1], dm);
-      const db = lerp(DAMP_HI[2], WET_LO[2], dm);
-      const w = wet * 0.9;
-      r = lerp(r, dr, w);
-      g = lerp(g, dg, w);
-      b = lerp(b, db, w);
-      // pinkish coral patches, only where the sand is dry
-      const pink = clamp((coral - 0.62) * 3.0, 0, 1) * (1 - wet) * 0.55;
-      r = lerp(r, 228, pink);
-      g = lerp(g, 203, pink);
-      b = lerp(b, 179, pink);
-      // very fine grain (much finer than the dune set)
-      const grain = hash2(x, y, 1201) - 0.5;
-      r += grain * 13;
-      g += grain * 12;
-      b += grain * 10;
-      d[i++] = clamp(r, 0, 255);
-      d[i++] = clamp(g, 0, 255);
-      d[i++] = clamp(b, 0, 255);
-      d[i++] = 255;
-    }
+  const glints = [];
+  for (let i = 0; i < 150; i++) {
+    glints.push({ x: rng() * S, y: rng() * S, r: 0.5 + rng() * 1.0, a: 0.14 + rng() * 0.26 });
   }
-  ctx.putImageData(img, 0, 0);
-  return c;
+  return { shells, flakes, big, pebbles, glints };
 }
 
-/** Damp / wet bands + thin wet-film sheen lines, wrapped across the tile border. */
-function drawMoistureBands(ctx, rng) {
-  for (let i = 0; i < 14; i++) {
-    const x = rng() * S;
-    const y = rng() * S;
-    const r = 90 + rng() * 260;
-    const sx = 0.5 + rng() * 1.3;
-    const wet = rng() > 0.35;
-    const alpha = wet ? 0.19 + rng() * 0.13 : 0.08 + rng() * 0.07;
-    wrapDraw(ctx, S, x, y, r * sx + 12, (c) => {
+/** Crushed shell hash: tiny arcs and flat flakes, pale and slightly shiny. */
+function drawShellHash(ctx, size, detail, scale) {
+  for (const s of detail.shells) {
+    const x = s.x * scale;
+    const y = s.y * scale;
+    const r = s.r * scale;
+    const rim = s.rose ? SHELL_ROSE : SHELL_WARM;
+    wrapDraw(ctx, size, x, y, r + 3, (c) => {
       c.save();
       c.translate(x, y);
-      c.scale(sx, 1);
-      const g = c.createRadialGradient(0, 0, 0, 0, 0, r);
-      if (wet) {
-        g.addColorStop(0, `rgba(74,72,54,${alpha})`);
-        g.addColorStop(0.6, `rgba(80,78,58,${alpha * 0.45})`);
-        g.addColorStop(1, 'rgba(80,78,58,0)');
-      } else {
-        g.addColorStop(0, `rgba(255,246,224,${alpha})`);
-        g.addColorStop(1, 'rgba(255,246,224,0)');
-      }
-      c.fillStyle = g;
-      c.fillRect(-r * 1.05, -r * 1.05, r * 2.1, r * 2.1);
-      c.restore();
-    });
-  }
-  for (let i = 0; i < 16; i++) {
-    const x = rng() * S;
-    const y = rng() * S;
-    const len = 90 + rng() * 260;
-    const a = (rng() - 0.5) * 1.1;
-    const ex = x + Math.cos(a) * len;
-    const ey = y + Math.sin(a) * len;
-    const alpha = 0.05 + rng() * 0.06;
-    const lw = 5 + rng() * 16;
-    const bend = (rng() - 0.5) * 30;
-    wrapDraw(ctx, S, x, y, len, (c) => {
-      const g = c.createLinearGradient(x, y, ex, ey);
-      g.addColorStop(0, 'rgba(88,78,58,0)');
-      g.addColorStop(0.45, `rgba(88,78,58,${alpha})`);
-      g.addColorStop(1, 'rgba(88,78,58,0)');
-      c.strokeStyle = g;
-      c.lineWidth = lw;
-      c.beginPath();
-      c.moveTo(x, y);
-      c.quadraticCurveTo((x + ex) / 2 + bend, (y + ey) / 2 + bend, ex, ey);
-      c.stroke();
-    });
-  }
-}
-
-/** Crushed shell hash: arced rims, chips and a few small scallops. */
-function drawShells(ctx, detail) {
-  for (const s of detail.shells) {
-    const rim = s.pink ? [248, 226, 213] : [250, 244, 226];
-    const dark = s.pink ? [186, 150, 132] : [188, 172, 142];
-    const shade = s.tone;
-    wrapDraw(ctx, S, s.x, s.y, s.r + 6, (c) => {
-      c.save();
-      c.translate(s.x, s.y);
       c.rotate(s.rot);
       if (s.kind === 'arc') {
-        // broken shell rim: pale arc with a dark underside
+        c.strokeStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},${0.55 + s.tone * 0.35})`;
+        c.lineWidth = Math.max(0.7, r * 0.72);
         c.lineCap = 'round';
         c.beginPath();
-        c.arc(0, 0, s.r, 0.25 * Math.PI, 0.95 * Math.PI);
-        c.lineWidth = 1.2 + s.r * 0.16;
-        c.strokeStyle = `rgba(${dark[0]},${dark[1]},${dark[2]},${0.28 + shade * 0.22})`;
+        c.arc(0, 0, r, 0.2 * Math.PI, 0.95 * Math.PI);
         c.stroke();
+      } else if (s.kind === 'flake') {
         c.beginPath();
-        c.arc(-0.7, -0.8, s.r, 0.25 * Math.PI, 0.95 * Math.PI);
-        c.lineWidth = 1.1 + s.r * 0.14;
-        c.strokeStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},${0.66 + shade * 0.28})`;
-        c.stroke();
-      } else if (s.kind === 'chip') {
-        // flat pale flake
-        c.beginPath();
-        c.moveTo(-s.r, s.r * 0.2);
-        c.lineTo(-s.r * 0.2 + s.r * 0.5, -s.r * (0.4 + shade * 0.4));
-        c.lineTo(s.r, -s.r * 0.05);
-        c.lineTo(s.r * 0.25, s.r * 0.5);
+        c.moveTo(-r, r * 0.2);
+        c.lineTo(-r * 0.1, -r * 0.55);
+        c.lineTo(r, r * 0.05);
+        c.lineTo(r * 0.15, r * 0.6);
         c.closePath();
-        c.fillStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},${0.48 + shade * 0.3})`;
-        c.fill();
-        c.strokeStyle = `rgba(${dark[0]},${dark[1]},${dark[2]},0.32)`;
-        c.lineWidth = 0.8;
-        c.stroke();
-      } else {
-        // fine shell ridge
-        c.beginPath();
-        c.ellipse(0, 0, s.r * 0.9, s.r * 0.34, 0, 0, TAU);
-        c.lineWidth = 0.9;
-        c.strokeStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},${0.42 + shade * 0.25})`;
-        c.stroke();
-        c.strokeStyle = `rgba(${dark[0]},${dark[1]},${dark[2]},0.2)`;
-        c.lineWidth = 1.2;
-        c.beginPath();
-        c.ellipse(0.4, 0.8, s.r * 0.9, s.r * 0.34, 0, 0, TAU);
-        c.stroke();
-      }
-      c.restore();
-    });
-  }
-  // a few readable scallop shells (they still stay small: 3 cm-ish)
-  for (const s of detail.big) {
-    const pale = s.tone > 0.5;
-    wrapDraw(ctx, S, s.x, s.y, s.r + 8, (c) => {
-      c.save();
-      c.translate(s.x, s.y);
-      c.rotate(s.rot);
-      c.beginPath();
-      c.moveTo(0, s.r * 0.9);
-      c.quadraticCurveTo(-s.r * 1.05, s.r * 0.2, -s.r * 0.95, -s.r * 0.35);
-      c.quadraticCurveTo(0, -s.r * 0.95, s.r * 0.95, -s.r * 0.35);
-      c.quadraticCurveTo(s.r * 1.05, s.r * 0.2, 0, s.r * 0.9);
-      c.closePath();
-      const g = c.createLinearGradient(0, -s.r, 0, s.r);
-      g.addColorStop(0, pale ? 'rgba(250,242,225,0.92)' : 'rgba(246,222,208,0.9)');
-      g.addColorStop(1, pale ? 'rgba(214,196,164,0.9)' : 'rgba(222,184,168,0.9)');
-      c.fillStyle = g;
-      c.fill();
-      c.strokeStyle = 'rgba(150,126,104,0.45)';
-      c.lineWidth = 0.9;
-      c.stroke();
-      // radial ribs
-      c.strokeStyle = 'rgba(164,140,116,0.28)';
-      c.lineWidth = 0.7;
-      for (let k = 0; k < 6; k++) {
-        const a = -0.44 * Math.PI + (k / 5) * 0.88 * Math.PI;
-        c.beginPath();
-        c.moveTo(0, s.r * 0.8);
-        c.lineTo(Math.cos(a) * s.r * 0.86, Math.sin(a) * s.r * 0.82 - s.r * 0.06);
-        c.stroke();
-      }
-      c.restore();
-    });
-  }
-  // a handful of larger, readable shell flakes
-  for (const s of detail.flakes) {
-    const rim = s.pink ? [250, 224, 210] : [252, 247, 232];
-    const dark = s.pink ? [176, 140, 122] : [180, 164, 136];
-    wrapDraw(ctx, S, s.x, s.y, s.r + 5, (c) => {
-      c.save();
-      c.translate(s.x, s.y);
-      c.rotate(s.rot);
-      c.fillStyle = 'rgba(24,16,8,0.20)';
-      c.beginPath();
-      c.ellipse(1, 1.8, s.r, s.r * 0.62, 0, 0, TAU);
-      c.fill();
-      c.beginPath();
-      c.moveTo(-s.r, s.r * 0.15);
-      c.quadraticCurveTo(-s.r * 0.35, -s.r * (0.55 + s.tone * 0.3), s.r * 0.9, -s.r * 0.1);
-      c.quadraticCurveTo(s.r * 0.45, s.r * 0.35, -s.r * 0.2, s.r * 0.5);
-      c.closePath();
-      c.fillStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},0.9)`;
-      c.fill();
-      c.strokeStyle = `rgba(${dark[0]},${dark[1]},${dark[2]},0.45)`;
-      c.lineWidth = 0.9;
-      c.stroke();
-      c.strokeStyle = `rgba(${rim[0] - 26},${rim[1] - 30},${rim[2] - 34},0.32)`;
-      c.lineWidth = 0.7;
-      c.beginPath();
-      c.moveTo(-s.r * 0.7, s.r * 0.1);
-      c.quadraticCurveTo(0, -s.r * 0.22, s.r * 0.7, -s.r * 0.06);
-      c.stroke();
-      c.restore();
-    });
-  }
-}
-/** Small rounded pebbles / coral bits with a lit top and a shadow. */
-function drawPebbles(ctx, detail) {
-  for (const p of detail.pebbles) {
-    wrapDraw(ctx, S, p.x, p.y, p.r + 4, (c) => {
-      c.save();
-      c.translate(p.x, p.y);
-      c.rotate(p.rot);
-      const rx = p.r;
-      const ry = p.r * p.squash;
-      if (p.coral) {
-        c.fillStyle = 'rgba(20,14,8,0.28)';
-        c.beginPath();
-        c.ellipse(0.5, 0.7, rx, ry, 0, 0, TAU);
-        c.fill();
-        c.fillStyle = p.tone > 0.5 ? '#d9c3a8' : '#cbb493';
-        c.beginPath();
-        c.ellipse(0, 0, rx, ry, 0, 0, TAU);
-        c.fill();
-        c.fillStyle = 'rgba(255,246,230,0.42)';
-        c.beginPath();
-        c.ellipse(-rx * 0.25, -ry * 0.3, rx * 0.45, ry * 0.4, 0, 0, TAU);
+        c.fillStyle = `rgba(${rim[0]},${rim[1]},${rim[2]},${0.45 + s.tone * 0.35})`;
         c.fill();
       } else {
-        const v = 78 + p.tone * 84;
-        c.fillStyle = 'rgba(20,14,8,0.30)';
+        c.fillStyle = `rgba(${rim[0] - 16},${rim[1] - 18},${rim[2] - 22},${0.30 + s.tone * 0.3})`;
         c.beginPath();
-        c.ellipse(0.6, 0.8, rx, ry, 0, 0, TAU);
-        c.fill();
-        c.fillStyle = `rgb(${v + 18},${v + 6},${v - 14})`;
-        c.beginPath();
-        c.ellipse(0, 0, rx, ry, 0, 0, TAU);
-        c.fill();
-        c.fillStyle = `rgba(250,242,224,${0.30 + p.tone * 0.24})`;
-        c.beginPath();
-        c.ellipse(-rx * 0.28, -ry * 0.32, rx * 0.42, ry * 0.38, 0, 0, TAU);
+        c.ellipse(0, 0, r * 0.85, r * 0.4, 0, 0, TAU);
         c.fill();
       }
       c.restore();
@@ -354,146 +166,381 @@ function drawPebbles(ctx, detail) {
   }
 }
 
-/** Faint water-lain ripples: much finer and softer than the desert dune set. */
-function rippleAt(u, v) {
-  const warp = Math.sin(u * TAU * 4 + Math.sin(v * TAU * 3) * 0.5) * 0.12;
-  return Math.sin((v * 42 + warp * 2.6 + u * 3) * TAU);
+/** A handful of readable shells: scallop fans + a couple of cowrie beads. */
+function drawFlakes(ctx, size, detail, scale) {
+  for (const s of detail.flakes) {
+    const x = s.x * scale;
+    const y = s.y * scale;
+    const r = s.r * scale;
+    const pale = s.rose ? SHELL_ROSE : SHELL_WARM;
+    wrapDraw(ctx, size, x, y, r + 5, (c) => {
+      c.save();
+      c.translate(x, y);
+      c.rotate(s.rot);
+      // contact shadow, then the printed fan
+      c.fillStyle = 'rgba(72,58,40,0.16)';
+      c.beginPath();
+      c.ellipse(0.8, 1.4, r, r * 0.72, 0, 0, TAU);
+      c.fill();
+      c.beginPath();
+      c.moveTo(0, r * 0.92);
+      c.quadraticCurveTo(-r * 1.05, r * 0.1, -r * 0.85, -r * 0.5);
+      c.quadraticCurveTo(0, -r * 0.95, r * 0.85, -r * 0.5);
+      c.quadraticCurveTo(r * 1.05, r * 0.1, 0, r * 0.92);
+      c.closePath();
+      const g = c.createLinearGradient(0, -r, 0, r);
+      g.addColorStop(0, `rgba(${pale[0]},${pale[1]},${pale[2]},0.9)`);
+      g.addColorStop(1, `rgba(${pale[0] - 26},${pale[1] - 30},${pale[2] - 34},0.88)`);
+      c.fillStyle = g;
+      c.fill();
+      c.strokeStyle = 'rgba(148,124,98,0.35)';
+      c.lineWidth = 0.8;
+      c.stroke();
+      c.strokeStyle = 'rgba(160,136,110,0.22)';
+      c.lineWidth = 0.7;
+      for (let k = 0; k < 7; k++) {
+        const a = -0.45 * Math.PI + (k / 6) * 0.9 * Math.PI;
+        c.beginPath();
+        c.moveTo(0, r * 0.8);
+        c.lineTo(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.78 - r * 0.05);
+        c.stroke();
+      }
+      c.restore();
+    });
+  }
+  for (const s of detail.big) {
+    const x = s.x * scale;
+    const y = s.y * scale;
+    const r = s.r * scale;
+    wrapDraw(ctx, size, x, y, r + 6, (c) => {
+      c.save();
+      c.translate(x, y);
+      c.rotate(s.rot);
+      c.fillStyle = 'rgba(66,52,36,0.20)';
+      c.beginPath();
+      c.ellipse(1, 1.8, r, r * 0.8, 0, 0, TAU);
+      c.fill();
+      // cowrie-like bead
+      const g = c.createRadialGradient(-r * 0.25, -r * 0.3, 0, 0, 0, r);
+      g.addColorStop(0, 'rgba(250,244,230,0.95)');
+      g.addColorStop(0.7, 'rgba(226,212,190,0.92)');
+      g.addColorStop(1, 'rgba(186,170,146,0.9)');
+      c.fillStyle = g;
+      c.beginPath();
+      c.ellipse(0, 0, r, r * 0.78, 0, 0, TAU);
+      c.fill();
+      // slit + teeth
+      c.strokeStyle = 'rgba(120,100,80,0.5)';
+      c.lineWidth = 1.1;
+      c.beginPath();
+      c.moveTo(-r * 0.1, -r * 0.5);
+      c.quadraticCurveTo(r * 0.12, 0, -r * 0.1, r * 0.5);
+      c.stroke();
+      c.strokeStyle = 'rgba(210,196,172,0.5)';
+      c.lineWidth = 0.6;
+      for (let k = -2; k <= 2; k++) {
+        c.beginPath();
+        c.moveTo(-r * 0.06 + k * r * 0.1, -r * 0.34);
+        c.lineTo(-r * 0.06 + k * r * 0.1, r * 0.34);
+        c.stroke();
+      }
+      c.restore();
+    });
+  }
+}
+
+/** Small rounded pebbles / coral chips with a lit top and a shadow. */
+function drawPebbles(ctx, size, detail, scale) {
+  for (const p of detail.pebbles) {
+    const x = p.x * scale;
+    const y = p.y * scale;
+    const rx = p.r * scale;
+    const ry = rx * p.squash;
+    wrapDraw(ctx, size, x, y, rx + 4, (c) => {
+      c.save();
+      c.translate(x, y);
+      c.rotate(p.rot);
+      c.fillStyle = 'rgba(64,52,38,0.26)';
+      c.beginPath();
+      c.ellipse(0.7, 0.9, rx, ry, 0, 0, TAU);
+      c.fill();
+      if (p.coral) {
+        c.fillStyle = p.tone > 0.5 ? '#cbb79c' : '#b8a68a';
+      } else {
+        const v = 96 + p.tone * 62;
+        c.fillStyle = `rgb(${v + 12},${v + 4},${v - 10})`;
+      }
+      c.beginPath();
+      c.ellipse(0, 0, rx, ry, 0, 0, TAU);
+      c.fill();
+      c.fillStyle = `rgba(252,246,230,${0.28 + p.tone * 0.24})`;
+      c.beginPath();
+      c.ellipse(-rx * 0.26, -ry * 0.3, rx * 0.44, ry * 0.4, 0, 0, TAU);
+      c.fill();
+      c.restore();
+    });
+  }
+}
+
+/** Precomputed low-frequency fields: each is sampled 3-4 times across the
+ *  albedo / height / roughness passes, so evaluate them once at full res. */
+let _fields = null;
+function fields() {
+  if (_fields) return _fields;
+  const moist = new Float32Array(S * S);
+  const shelly = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    const row = y * S;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      moist[row + x] = moistureAt(u, v);
+      shelly[row + x] = shellinessAt(u, v);
+    }
+  }
+  _fields = { moist, shelly };
+  return _fields;
+}
+
+/** Bilinear sample of a full-res field array at (u,v) with wrap. */
+function sampleF(arr, u, v) {
+  const x = u * S;
+  const y = v * S;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const i0 = ((y0 % S) + S) % S;
+  const i1 = (i0 + 1) % S;
+  const j0 = ((x0 % S) + S) % S;
+  const j1 = (j0 + 1) % S;
+  const a = arr[i0 * S + j0];
+  const b = arr[i0 * S + j1];
+  const c = arr[i1 * S + j0];
+  const d = arr[i1 * S + j1];
+  return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
 }
 
 export function makeBeachSand(aniso, reg) {
   const rng = makeRNG(20250611);
   const detail = buildDetail(rng);
+  const F = fields();
 
   // ---- albedo -------------------------------------------------------------
   const albedo = el(S, S);
-  const ctx = ctxOf(albedo);
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(drawBase(), 0, 0, S, S);
-
-  // faint ripples read in the albedo too (crest slightly paler) + crisp fine grain
+  const actx = ctxOf(albedo);
   {
-    const rimg = ctx.getImageData(0, 0, S, S);
-    const d = rimg.data;
+    const img = actx.createImageData(S, S);
+    const d = img.data;
     let i = 0;
     for (let y = 0; y < S; y++) {
       const v = y / S;
       for (let x = 0; x < S; x++) {
         const u = x / S;
-        const k2 = rippleAt(u, v) * 1.5;
-        const g2 = (hash2(x, y, 7331) - 0.5) * 17 + (hash2(x, y, 9173) - 0.5) * 8;
-        d[i] = clamp(d[i] + k2 + g2, 0, 255);
-        d[i + 1] = clamp(d[i + 1] + k2 + g2 * 0.95, 0, 255);
-        d[i + 2] = clamp(d[i + 2] + k2 * 0.8 + g2 * 0.8, 0, 255);
-        i += 4;
+        const rip = rippleAt(u, v);
+        const sw = swashAt(u, v);
+        const wet0 = F.moist[y * S + x];
+        const shelly = F.shelly[y * S + x];
+        // grain sorting: ripple crests are fine + pale, troughs hold coarse dark grains
+        const crest = rip * 0.5 + 0.5;
+        const grainFine = hash2(x, y, 1201) - 0.5;
+        const grainMid = tileFbm(u * 34, v * 34, 2, 1601) - 0.5;
+        const grainCoarse = tileFbm(u * 9, v * 9, 2, 1811) - 0.5;
+        const coarseAmt = clamp(0.24 + (1 - crest) * 0.5, 0, 1); // trough = coarser
+        // dry base tone from wind drift + swell drift
+        const t = clamp(0.52 + (shelly - 0.5) * 0.62 + grainCoarse * 0.20, 0, 1);
+        let r = lerp(DRY_LO[0], DRY_HI[0], t);
+        let g = lerp(DRY_LO[1], DRY_HI[1], t);
+        let b = lerp(DRY_LO[2], DRY_HI[2], t);
+        // ripple relief shows as an asymmetric banding: fine bright crests,
+        // slightly darker coarser troughs (that asymmetry is what sells ripples
+        // in albedo, not just in the normal map)
+        const band = (rip > 0 ? rip * 8.4 : rip * 5.4) + sw * 2.0;
+        r += band;
+        g += band * 0.96;
+        b += band * 0.88;
+        // coarse vs fine grain speckle
+        const speck = grainFine * (14 + coarseAmt * 16) + grainMid * (7 + coarseAmt * 10);
+        r += speck;
+        g += speck * 0.95;
+        b += speck * 0.86;
+        // moisture: damp -> wet ramp, wet sand is darker + a touch less warm
+        const wet = smoothstep(0.42, 0.74, wet0);
+        const damp = smoothstep(0.28, 0.50, wet0) * (1 - wet);
+        r = lerp(r, DAMP[0], damp * 0.42);
+        g = lerp(g, DAMP[1], damp * 0.42);
+        b = lerp(b, DAMP[2], damp * 0.42);
+        const deep = clamp((wet0 - 0.62) * 2.2, 0, 1);
+        r = lerp(r, lerp(WET[0], WET_DEEP[0], deep), wet * 0.5);
+        g = lerp(g, lerp(WET[1], WET_DEEP[1], deep), wet * 0.5);
+        b = lerp(b, lerp(WET[2], WET_DEEP[2], deep), wet * 0.5);
+        // shell/coral patches stay pale even when wet
+        const shellyPale = clamp((shelly - 0.62) * 2.6, 0, 1);
+        r = lerp(r, 236, shellyPale * 0.24);
+        g = lerp(g, 226, shellyPale * 0.24);
+        b = lerp(b, 206, shellyPale * 0.24);
+        d[i++] = clamp(r, 0, 255);
+        d[i++] = clamp(g, 0, 255);
+        d[i++] = clamp(b, 0, 255);
+        d[i++] = 255;
       }
     }
-    ctx.putImageData(rimg, 0, 0);
+    actx.putImageData(img, 0, 0);
   }
-
-  drawMoistureBands(ctx, rng);
-  drawShells(ctx, detail);
-  drawPebbles(ctx, detail);
-
-  // coral-white shell glints
-  for (let i = 0; i < 170; i++) {
-    const x = rng() * S;
-    const y = rng() * S;
-    const r = 0.6 + rng() * 1.7;
-    const a = 0.32 + rng() * 0.42;
-    wrapDraw(ctx, S, x, y, 3, (c) => {
-      c.fillStyle = `rgba(252,247,234,${a})`;
+  // shell hash, readable shells and pebbles on top
+  drawShellHash(actx, S, detail, 1);
+  drawFlakes(actx, S, detail, 1);
+  drawPebbles(actx, S, detail, 1);
+  // heavy-mineral drift streaks (the dark ribbons real beaches get where the
+  // swash sorts ilmenite/rutile out of the sand) — thin, soft, never blobby
+  {
+    const srng = makeRNG(9931);
+    for (let i = 0; i < 30; i++) {
+      const x = srng() * S;
+      const y = srng() * S;
+      const len = 120 + srng() * 380;
+      const w = 2 + srng() * 7;
+      const a = 0.05 + srng() * 0.10;
+      const bend = (srng() - 0.5) * 60;
+      const ex = x + bend;
+      const ey = y + len;
+      wrapDraw(actx, S, x, y, len + 10, (c) => {
+        const g = c.createLinearGradient(x, y, ex, ey);
+        g.addColorStop(0, 'rgba(84,70,52,0)');
+        g.addColorStop(0.4, `rgba(84,70,52,${a})`);
+        g.addColorStop(0.85, `rgba(84,70,52,${a * 0.7})`);
+        g.addColorStop(1, 'rgba(84,70,52,0)');
+        c.strokeStyle = g;
+        c.lineWidth = w;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(x, y);
+        c.quadraticCurveTo(x + bend * 0.6, y + len * 0.5, ex, ey);
+        c.stroke();
+      });
+    }
+  }
+  // mica / wet-sand glints
+  for (const gl of detail.glints) {
+    wrapDraw(actx, S, gl.x, gl.y, 3, (c) => {
+      c.fillStyle = `rgba(255,250,236,${gl.a})`;
       c.beginPath();
-      c.arc(x, y, r, 0, TAU);
+      c.arc(gl.x, gl.y, gl.r, 0, TAU);
       c.fill();
     });
   }
 
-  overlayNoise(ctx, S, S, { tile: 256, seed: 311, alpha: 0.11, scale: 2, mode: 'overlay' });
-  overlayGrain(ctx, S, S, { alpha: 0.09, seed: 312 });
-
   // ---- height -------------------------------------------------------------
-  const k = HS / S;
-  const height = grayCanvas(HS, (x, y, u, v) => {
-    const moisture = tileFbm(u, v, 3, 511);
-    const wet = clamp((moisture - 0.47) * 2.5, 0, 1);
+  const height = grayCanvas(S, (x, y, u, v) => {
     const rip = rippleAt(u, v);
+    const sw = swashAt(u, v);
+    const wet0 = F.moist[y * S + x];
+    const lumps = tileFbm(u * 3, v * 3, 3, 2213) - 0.5;
     const grain = hash2(x, y, 1201) - 0.5;
-    const n = tileFbm(u, v, 4, 133);
-    return clamp(0.5 + rip * (0.034 - wet * 0.026) + (n - 0.5) * 0.12 + grain * 0.10, 0, 1);
+    const grainMid = tileFbm(u * 34, v * 34, 2, 1601) - 0.5;
+    const wet = smoothstep(0.44, 0.66, wet0);
+    // damp sand levels the ripples out: that mirrors how a wet tide flat looks
+    const rippleAmp = 0.075 * (1 - wet * 0.82);
+    const swAmp = 0.028 * (1 - wet * 0.7);
+    return clamp(
+      0.5 + rip * rippleAmp + sw * swAmp + lumps * 0.10 + grain * 0.016 + grainMid * 0.02,
+      0, 1,
+    );
   });
   const hctx = ctxOf(height);
+  // shells and pebbles sit proud of the sand
   for (const s of detail.shells) {
-    hctx.fillStyle = 'rgba(206,206,206,0.5)';
-    wrapDraw(hctx, HS, s.x * k, s.y * k, s.r * k + 3, (c) => {
+    hctx.fillStyle = 'rgba(208,208,208,0.34)';
+    wrapDraw(hctx, S, s.x, s.y, s.r + 3, (c) => {
       c.beginPath();
-      c.ellipse(s.x * k, s.y * k, s.r * k * 0.9, s.r * k * 0.5, s.rot, 0, TAU);
+      c.ellipse(s.x, s.y, s.r * 0.9, s.r * 0.5, s.rot, 0, TAU);
+      c.fill();
+    });
+  }
+  for (const s of detail.flakes) {
+    hctx.fillStyle = 'rgba(220,220,220,0.45)';
+    wrapDraw(hctx, S, s.x, s.y, s.r + 4, (c) => {
+      c.beginPath();
+      c.ellipse(s.x, s.y, s.r * 0.9, s.r * 0.7, s.rot, 0, TAU);
       c.fill();
     });
   }
   for (const s of detail.big) {
-    hctx.fillStyle = 'rgba(228,228,228,0.6)';
-    wrapDraw(hctx, HS, s.x * k, s.y * k, s.r * k + 4, (c) => {
+    hctx.fillStyle = 'rgba(232,232,232,0.6)';
+    wrapDraw(hctx, S, s.x, s.y, s.r + 4, (c) => {
       c.beginPath();
-      c.ellipse(s.x * k, s.y * k, s.r * k, s.r * k * 0.85, s.rot, 0, TAU);
-      c.fill();
-    });
-  }
-  for (const s of detail.flakes) {
-    hctx.fillStyle = 'rgba(216,216,216,0.55)';
-    wrapDraw(hctx, HS, s.x * k, s.y * k, s.r * k + 4, (c) => {
-      c.beginPath();
-      c.ellipse(s.x * k, s.y * k, s.r * k * 0.9, s.r * k * 0.55, s.rot, 0, TAU);
+      c.ellipse(s.x, s.y, s.r, s.r * 0.8, s.rot, 0, TAU);
       c.fill();
     });
   }
   for (const p of detail.pebbles) {
-    const v = 190 + p.tone * 45;
-    hctx.fillStyle = `rgba(${v},${v},${v},0.85)`;
-    wrapDraw(hctx, HS, p.x * k, p.y * k, p.r * k + 3, (c) => {
+    const pv = 200 + p.tone * 40;
+    hctx.fillStyle = `rgba(${pv},${pv},${pv},0.85)`;
+    wrapDraw(hctx, S, p.x, p.y, p.r + 3, (c) => {
       c.beginPath();
-      c.ellipse(p.x * k, p.y * k, p.r * k, p.r * k * p.squash, p.rot, 0, TAU);
+      c.ellipse(p.x, p.y, p.r, p.r * p.squash, p.rot, 0, TAU);
       c.fill();
     });
   }
-  overlayNoise(hctx, HS, HS, { tile: 256, seed: 313, alpha: 0.10, scale: 1, mode: 'overlay' });
-  overlayGrain(hctx, HS, HS, { alpha: 0.08, seed: 314 });
 
   // ---- roughness ----------------------------------------------------------
-  const rough = grayCanvas(ROUGH, (x, y, u, v) => {
-    const moisture = tileFbm(u, v, 3, 511);
-    const wet = clamp((moisture - 0.47) * 2.8, 0, 1);
-    const n = tileFbm(u, v, 3, 733);
-    // dry sand is uniformly matte; wet bands go glossy; shell hash is smoother
-    return clamp(0.93 - wet * 0.33 + (n - 0.5) * 0.07, 0, 1);
-  });
+  // dry sand is uniformly matte; wet sand and shell hash go smooth/glossy
+  const k = ROUGH / S;
+  const rough = el(ROUGH, ROUGH);
   const rctx = ctxOf(rough);
-  const kr = ROUGH / S;
-  for (const p of detail.pebbles) {
-    const pv = Math.round((0.5 + p.tone * 0.16) * 255);
-    rctx.fillStyle = `rgba(${pv},${pv},${pv},0.9)`;
-    wrapDraw(rctx, ROUGH, p.x * kr, p.y * kr, p.r * kr + 3, (c) => {
-      c.beginPath();
-      c.ellipse(p.x * kr, p.y * kr, p.r * kr, p.r * kr * p.squash, p.rot, 0, TAU);
-      c.fill();
-    });
-  }
+  const baseRough = grayCanvas(ROUGH, (x, y, u, v) => {
+    const wet0 = sampleF(F.moist, u, v);
+    const wet = smoothstep(0.38, 0.72, wet0);
+    const shelly = sampleF(F.shelly, u, v);
+    const n = tileFbm(u, v, 2, 733) - 0.5;
+    return clamp(0.94 - wet * 0.40 - shelly * 0.04 + n * 0.045, 0, 1);
+  });
+  rctx.drawImage(baseRough, 0, 0, ROUGH, ROUGH);
+  const drip = (fn) => {
+    const tex = el(ROUGH, ROUGH);
+    const c = ctxOf(tex);
+    fn(c);
+    return tex;
+  };
+  // wet-sand film: mirror-ish where the swash strand is
+  const wetTex = drip((c) => {
+    const img = c.createImageData(ROUGH, ROUGH);
+    const d = img.data;
+    let i = 0;
+    for (let y = 0; y < ROUGH; y++) {
+      const v = y / ROUGH;
+      for (let x = 0; x < ROUGH; x++) {
+        const u = x / ROUGH;
+        const wet = smoothstep(0.40, 0.64, sampleF(F.moist, u, v));
+        const g2 = Math.round(255 - wet * 118);
+        d[i++] = g2;
+        d[i++] = g2;
+        d[i++] = g2;
+        d[i++] = 255;
+      }
+    }
+    c.putImageData(img, 0, 0);
+  });
+  rctx.globalAlpha = 0.38;
+  rctx.drawImage(wetTex, 0, 0, ROUGH, ROUGH);
+  rctx.globalAlpha = 1;
+  // shells a touch glossier than the sand
   for (const s of detail.shells) {
-    rctx.fillStyle = 'rgba(120,120,120,0.45)';
-    wrapDraw(rctx, ROUGH, s.x * kr, s.y * kr, s.r * kr + 3, (c) => {
+    rctx.fillStyle = 'rgba(150,150,150,0.5)';
+    wrapDraw(rctx, ROUGH, s.x * k, s.y * k, (s.r + 2) * k + 2, (c) => {
       c.beginPath();
-      c.ellipse(s.x * kr, s.y * kr, s.r * kr, s.r * kr * 0.5, s.rot, 0, TAU);
+      c.ellipse(s.x * k, s.y * k, s.r * k, s.r * k * 0.5, s.rot, 0, TAU);
       c.fill();
     });
   }
   for (const s of detail.flakes) {
-    rctx.fillStyle = 'rgba(112,112,112,0.5)';
-    wrapDraw(rctx, ROUGH, s.x * kr, s.y * kr, s.r * kr + 3, (c) => {
+    rctx.fillStyle = 'rgba(138,138,138,0.55)';
+    wrapDraw(rctx, ROUGH, s.x * k, s.y * k, (s.r + 2) * k + 2, (c) => {
       c.beginPath();
-      c.ellipse(s.x * kr, s.y * kr, s.r * kr * 0.9, s.r * kr * 0.55, s.rot, 0, TAU);
+      c.ellipse(s.x * k, s.y * k, s.r * k * 0.9, s.r * k * 0.7, s.rot, 0, TAU);
       c.fill();
     });
   }
-  overlayNoise(rctx, ROUGH, ROUGH, { tile: 256, seed: 315, alpha: 0.10, scale: 1, mode: 'overlay' });
 
   return {
     map: reg(textureFromCanvas(albedo, { aniso })),
@@ -501,4 +548,3 @@ export function makeBeachSand(aniso, reg) {
     roughnessMap: reg(textureFromCanvas(rough, { srgb: false, aniso })),
   };
 }
-

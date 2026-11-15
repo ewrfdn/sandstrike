@@ -72,9 +72,9 @@ const VINE_VARIANTS = [
     seed: 0x71c3,
     spread: 1,
     strands: 6,
-    topLeaves: 54,
-    strandLeaves: 13,
-    roots: 11,
+    topLeaves: 66,
+    strandLeaves: 24,
+    roots: 16,
     bigR: 0.08,
     topY: 4.24,
     reachGround: [0, 2],
@@ -85,9 +85,9 @@ const VINE_VARIANTS = [
     seed: 0x2b95,
     spread: 1.16,
     strands: 7,
-    topLeaves: 44,
-    strandLeaves: 11,
-    roots: 15,
+    topLeaves: 56,
+    strandLeaves: 21,
+    roots: 20,
     bigR: 0.062,
     topY: 4.16,
     reachGround: [1, 4],
@@ -101,14 +101,17 @@ const VINE_VARIANTS = [
 
 function woodColor(seed) {
   return (p, pd, n, out) => {
-    // under the canopy: darker high up, lighter near the light gap at the floor
-    let ao = 0.86 + 0.24 * (1 - Math.min(1, p.y / 4.4));
-    if (n.y < -0.25) ao *= 0.92;
+    // Under the canopy the creepers read as black cables against the bright sky
+    // (critic P1-15). Lift the baked AO above 1 so the bark texture keeps its brown/olive
+    // value in shade, and push the mossy green on the upward faces.
+    const ao = 1.42 + 0.34 * (1 - Math.min(1, p.y / 4.4));
     const m = fbm3(p.x, p.y, p.z, seed, 1.2);
-    const moss = Math.max(0, n.y) * 0.5 * (0.4 + 0.6 * m);
-    out[0] = ao * (1 - moss * 0.3);
-    out[1] = ao * (1 - moss * 0.02);
-    out[2] = ao * (1 - moss * 0.45);
+    const moss = Math.max(0, n.y) * 0.55 * (0.4 + 0.6 * m);
+    // warm grey-brown, never black: +red/-blue keeps the creeper readable against a
+    // sunlit wall, where a dark bark tube looked like a cable (critic P1-15 / r6-12)
+    out[0] = ao * (1 - moss * 0.22) * 1.06;
+    out[1] = ao * (1 + moss * 0.02) * 1.0;
+    out[2] = ao * (1 - moss * 0.34) * 0.9;
   };
 }
 
@@ -237,7 +240,7 @@ function drapeGeometry(hi, variant) {
       const t = k / steps;
       // thicker at the crown, a few mid-span bulges, thin tip
       const bulge = 1 + 0.28 * Math.sin(t * 5.3 + i * 2.1) * (1 - t * 0.5);
-      rads.push(Math.max(0.008, r0 * bulge * (1 - t * 0.55) * (toGround ? 1 : 1 - t * 0.35)));
+      rads.push(Math.max(0.02, r0 * bulge * (1 - t * 0.55) * (toGround ? 1 : 1 - t * 0.35)));
     }
     wood.addTube(pts, (t) => rads[Math.min(rads.length - 1, Math.round(t * (rads.length - 1)))], {
       radial: hi ? 5 : 4,
@@ -245,13 +248,14 @@ function drapeGeometry(hi, variant) {
     });
     strands.push({ pts, rads, az, target });
 
-    // aerial roots: thin fibres dropping off the liana
+    // aerial roots: thin fibres dropping off the liana (longer now, so they read as a
+    // beard instead of short pins)
     if (hi) {
-      const rootCount = Math.max(1, Math.round(variant.roots / strandCount));
+      const rootCount = Math.max(2, Math.round(variant.roots / strandCount));
       for (let r = 0; r < rootCount; r++) {
         const k = 2 + Math.floor(rng() * (steps - 4));
         const base = pts[k];
-        const len = 0.25 + rng() * 0.75;
+        const len = 0.34 + rng() * 0.9;
         const root = [];
         for (let q = 0; q <= 3; q++) {
           root.push(new THREE.Vector3(
@@ -260,7 +264,7 @@ function drapeGeometry(hi, variant) {
             base.z + (rng() - 0.5) * 0.05 * q
           ));
         }
-        wood.addTube(root, (t) => 0.009 * (1 - t * 0.5), { radial: 3, tile: 0.8 });
+        wood.addTube(root, (t) => 0.02 * (1 - t * 0.45), { radial: 3, tile: 0.8 });
       }
     }
 
@@ -274,7 +278,7 @@ function drapeGeometry(hi, variant) {
           new THREE.Vector3(p.x + Math.cos(a) * rr * 0.55, 0.02, p.z + Math.sin(a) * rr * 0.55),
           new THREE.Vector3(p.x + Math.cos(a) * rr, 0.008, p.z + Math.sin(a) * rr),
         ];
-        wood.addTube(root, 0.014, { radial: 3, tile: 0.9 });
+        wood.addTube(root, 0.022, { radial: 3, tile: 0.9 });
       }
     }
   }
@@ -300,26 +304,39 @@ function drapeGeometry(hi, variant) {
       droop: 0.2,
     });
   }
-  // Strand leaves: sparse, hanging with the creepers.
-  const perStrand = hi ? variant.strandLeaves : Math.max(5, Math.round(variant.strandLeaves * 0.78));
+  // Strand leaves: leaf collars down each creeper. The old version sprinkled a dozen
+  // cards per 4 m strand, which left the woody tube reading as a black cable (critic
+  // P1-15); now every ~0.5 m gets a small fan of 2-3 cards, so the curtain reads leafy
+  // from the ground while the creper stays visible between them.
+  const perStrand = hi ? variant.strandLeaves : Math.max(8, Math.round(variant.strandLeaves * 0.72));
   for (const s of strands) {
-    for (let i = 0; i < perStrand; i++) {
-      const k = 1 + Math.floor(rng() * (s.pts.length - 2));
-      const p = s.pts[k].clone();
-      p.x += (rng() - 0.5) * 0.2;
-      p.z += (rng() - 0.5) * 0.2;
-      const f = k / (s.pts.length - 1); // 0 at the crown, 1 at the tip
-      _tip.set((rng() - 0.5) * 0.8, -0.8 - rng() * 0.4, (rng() - 0.5) * 0.8).normalize();
-      _face.set((rng() - 0.5) * 1.2, 0.4 + rng() * 0.5, (rng() - 0.5) * 1.2).normalize();
-      const dry = rng() < 0.1;
-      addCard(leaves, rng, p, _tip, _face, dry ? 'dry' : rng() < 0.55 ? 'spray' : 'sprig', {
-        size: 0.34 + rng() * 0.24,
-        ao: clamp01(0.78 - f * 0.3) + rng() * 0.08,
-        // tips swing the most: flex from how far down the strand the leaf sits
-        flex: clamp01(0.45 + f * 0.55),
-        hue: cols[0] + rng() * (cols[1] - cols[0]),
-        droop: 0.42,
-      });
+    const stations = Math.max(3, Math.round(perStrand / 3));
+    for (let q = 0; q < stations; q++) {
+      const f = (q + 0.5) / stations; // 0 at the crown knot, 1 at the tip
+      const k = 1 + Math.floor(f * (s.pts.length - 2));
+      const base0 = s.pts[k];
+      const fan = hi ? 3 : 2;
+      for (let m = 0; m < fan; m++) {
+        const a = (m / fan) * TAU + q * 1.7 + rng() * 0.6;
+        const p = base0.clone();
+        p.x += Math.cos(a) * (0.04 + rng() * 0.1);
+        p.y += (rng() - 0.5) * 0.08;
+        p.z += Math.sin(a) * (0.04 + rng() * 0.1);
+        // mostly downward with a slight outward lean: hanging leaves stay inside the
+        // 1.6 m drape footprint (an outward-pointing tip hits the envelope clamp and the
+        // whole card gets dropped, which is what left the creepers bare)
+        _tip.set(Math.cos(a) * 0.34, -0.92 - rng() * 0.24, Math.sin(a) * 0.34).normalize();
+        _face.set(Math.cos(a), 0.25 + rng() * 0.45, Math.sin(a)).normalize();
+        const dry = rng() < 0.12;
+        addCard(leaves, rng, p, _tip, _face, dry ? 'dry' : rng() < 0.6 ? 'spray' : 'sprig', {
+          size: 0.46 + rng() * 0.3,
+          ao: clamp01(0.82 - f * 0.24) + rng() * 0.08,
+          // tips swing the most: flex from how far down the strand the leaf sits
+          flex: clamp01(0.5 + f * 0.5),
+          hue: cols[0] + rng() * (cols[1] - cols[0]),
+          droop: 0.42,
+        });
+      }
     }
   }
   // A small leaf tuft at the tip of each short strand.

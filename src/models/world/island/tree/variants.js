@@ -10,7 +10,7 @@
  *
  * Tuning guide (numbers are metres unless stated):
  *  - the leaf envelope top is `trunkTipY + crownLift + crownRY` (cards add ~1.2 m), so
- *    total height ≈ tip + crownLift + crownRY + 1.2,
+ *    total height 鈮?tip + crownLift + crownRY + 1.2,
  *  - `crownR` is the ellipsoid radius; the hard leaf-tip limit is `leafR` (crown width =
  *    2 * leafR),
  *  - `load` numbers only steer `pipeRadii` (relative leaf areas),
@@ -46,7 +46,7 @@ const BASE = {
   sub: { countMin: 2, countMax: 3, lenMin: 1.5, lenMax: 2.6, load: 0.34 },
   twigs: { countMin: 4, countMax: 6, lenMin: 0.42, lenMax: 0.95, load: 0.05 },
   lowLimbs: { count: 3, tMin: 0.54, tMax: 0.7, lenMin: 2.6, lenMax: 3.4, load: 0.5 },
-  shell: { points: 150, minY: -0.32, clump: 0.4, noise: 1.0, support: 40 },
+  shell: { points: 150, minY: -0.32, clump: 0.4, noise: 1.0, support: 96 },
   buttress: { count: 4, outMin: 1.85, outMax: 2.6, hMin: 0.72, hMax: 1.14, thickMin: 0.15, thickMax: 0.23 },
   lianas: 2,
   vines: 3,
@@ -55,9 +55,9 @@ const BASE = {
   epiphytes: 8,
   shoots: 7,
   foliage: {
-    pad: 112,
+    pad: 132,
     twig: 26,
-    shell: 520,
+    shell: 604,
     limb: [30, 36, 42],
     low: 40,
     skirt: 9,
@@ -89,7 +89,7 @@ export const TREE_VARIANTS = Object.freeze([
   // 0 // the stage hero: the shipped tree's proportions, generated crown
   variant({
     id: 'giant-0',
-    name: '巨冠乔木 A',
+    name: '宸ㄥ啝涔旀湪 A',
     seed: 0x4a17,
     cardMul: 0.93,
     lean: 0.1,
@@ -98,7 +98,7 @@ export const TREE_VARIANTS = Object.freeze([
   // 1 // broad, low, bushier - six limbs and a wider crown
   variant({
     id: 'giant-1',
-    name: '巨冠乔木 B',
+    name: '宸ㄥ啝涔旀湪 B',
     seed: 0x51ab,
     cardMul: 0.98,
     lean: 0.14,
@@ -117,7 +117,7 @@ export const TREE_VARIANTS = Object.freeze([
     sub: { countMin: 2, countMax: 3, lenMin: 1.4, lenMax: 2.5, load: 0.3 },
     twigs: { countMin: 4, countMax: 6, lenMin: 0.4, lenMax: 0.9, load: 0.045 },
     lowLimbs: { count: 2, tMin: 0.5, tMax: 0.64, lenMin: 2.8, lenMax: 3.5, load: 0.46 },
-    shell: { points: 150, minY: -0.3, clump: 0.38, noise: 1.15, support: 40 },
+    shell: { points: 150, minY: -0.3, clump: 0.38, noise: 1.15, support: 96 },
     buttress: { count: 5, outMin: 1.7, outMax: 2.5, hMin: 0.66, hMax: 1.08, thickMin: 0.14, thickMax: 0.22 },
     lianas: 1,
     vines: 2,
@@ -128,7 +128,7 @@ export const TREE_VARIANTS = Object.freeze([
   // 2 // tall, narrow, long clean bole - the emergent that pokes out of the canopy
   variant({
     id: 'giant-2',
-    name: '巨冠乔木 C',
+    name: '宸ㄥ啝涔旀湪 C',
     seed: 0x6d2f,
     cardMul: 1.42,
     lean: 0.07,
@@ -147,7 +147,7 @@ export const TREE_VARIANTS = Object.freeze([
     sub: { countMin: 2, countMax: 3, lenMin: 1.6, lenMax: 2.7, load: 0.36 },
     twigs: { countMin: 4, countMax: 7, lenMin: 0.45, lenMax: 1.0, load: 0.05 },
     lowLimbs: { count: 1, tMin: 0.62, tMax: 0.72, lenMin: 2.4, lenMax: 2.9, load: 0.42 },
-    shell: { points: 142, minY: -0.28, clump: 0.4, noise: 0.95, support: 34 },
+    shell: { points: 142, minY: -0.28, clump: 0.4, noise: 0.95, support: 84 },
     buttress: { count: 4, outMin: 1.6, outMax: 2.2, hMin: 0.9, hMax: 1.25, thickMin: 0.14, thickMax: 0.2 },
     lianas: 2,
     vines: 3,
@@ -158,7 +158,7 @@ export const TREE_VARIANTS = Object.freeze([
   // 3 // crooked storm-damaged one: more lianas, more vines, more dead wood
   variant({
     id: 'giant-3',
-    name: '巨冠乔木 D',
+    name: '宸ㄥ啝涔旀湪 D',
     seed: 0x2f83,
     cardMul: 1.11,
     lean: 0.2,
@@ -177,7 +177,7 @@ export const TREE_VARIANTS = Object.freeze([
     sub: { countMin: 2, countMax: 3, lenMin: 1.4, lenMax: 2.5, load: 0.33 },
     twigs: { countMin: 4, countMax: 6, lenMin: 0.4, lenMax: 0.9, load: 0.05 },
     lowLimbs: { count: 3, tMin: 0.5, tMax: 0.7, lenMin: 2.4, lenMax: 3.4, load: 0.48 },
-    shell: { points: 150, minY: -0.35, clump: 0.34, noise: 1.2, support: 40 },
+    shell: { points: 150, minY: -0.35, clump: 0.34, noise: 1.2, support: 96 },
     buttress: { count: 4, outMin: 2.0, outMax: 2.7, hMin: 0.8, hMax: 1.2, thickMin: 0.16, thickMax: 0.24 },
     lianas: 3,
     vines: 4,

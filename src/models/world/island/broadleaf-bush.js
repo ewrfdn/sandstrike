@@ -287,14 +287,14 @@ function broadleafBushGeometry(hi, rng, qs) {
   // --- OUTER SHELL: golden-angle samples on the crown ellipsoid, with a deterministic
   //     "sky window" so the crown is clumps + gaps (gt-techniques §2.2 step 2). The cards
   //     are 2 quads across (cols=2) so the droop bends them instead of reading flat.
-  const nOuter = Math.round((hi ? 230 : 128) * qs);
+  const nOuter = Math.round((hi ? 268 : 140) * qs);
   const GOLD = Math.PI * (3 - Math.sqrt(5));
   for (let i = 0; i < nOuter; i++) {
     const v = 1 - (i / Math.max(1, nOuter - 1)) * 1.72; // 1 .. -0.72
     const rho = Math.sqrt(Math.max(0, 1 - v * v));
     const a = i * GOLD + 0.7;
-    // ~18% of the samples are dropped: the gaps read as daylight through the crown
-    if (rng() < 0.18) continue;
+    // ~20% of the samples are dropped: the gaps read as daylight through the crown
+    if (rng() < 0.2) continue;
     const x = Math.cos(a) * rho * CROWN.rx * (0.8 + rng() * 0.3);
     const z = -Math.sin(a) * rho * CROWN.rz * (0.8 + rng() * 0.3);
     const y = CROWN.cy + v * CROWN.ry * (0.86 + rng() * 0.24);
@@ -303,12 +303,27 @@ function broadleafBushGeometry(hi, rng, qs) {
     n[1] += 0.28; // bias the card faces towards the sky so top light grazes them
     n[0] += (rng() - 0.5) * 0.3;
     n[2] += (rng() - 0.5) * 0.3;
-    canopyAt(parts.canopy, rng, x, y, z, n, 0.4 + rng() * 0.2, { cols: 2 });
+    canopyAt(parts.canopy, rng, x, y, z, n, 0.38 + rng() * 0.22, { cols: 2 });
+  }
+
+  // --- SILHOUETTE FRINGE: a ring of big single leaves that pokes OUT of the card shell
+  //     at ragged angles. Without it the evenly-sampled canopy cards read as a smooth
+  //     green pom-pom at 8-15 m; these leaves are what makes the outline irregular.
+  const fringe = Math.max(6, Math.round((hi ? 14 : 10) * qs));
+  for (let i = 0; i < fringe; i++) {
+    const a = (i / fringe) * TAU + (rng() - 0.5) * 0.5;
+    const rho = 0.86 + rng() * 0.22;
+    const y = CROWN.cy - 0.14 + rng() * 0.62;
+    const x = Math.cos(a) * rho * CROWN.rx;
+    const z = -Math.sin(a) * rho * CROWN.rz;
+    push(i % 3 === 0 ? parts.leafDark : parts.leaf, leafCard(0.26 + rng() * 0.14, 0.3 + rng() * 0.14, 'broad', {
+      th0: 0.1 + rng() * 0.5, k: 0.9 + rng() * 0.5, roll: (rng() - 0.5) * 0.9, segs: 2, cols: 2, fold: 0.16,
+    }), matrixFor(x, y, z, 0, a + (rng() - 0.5) * 0.4, 0));
   }
 
   // --- MID SHELL: a half-radius-thick band between the outer cards and the shaded
   //     interior, so the crown has visible depth instead of one shell of cards.
-  const nMid = Math.round((hi ? 96 : 52) * qs);
+  const nMid = Math.round((hi ? 112 : 58) * qs);
   for (let i = 0; i < nMid; i++) {
     const v = 1 - (i / Math.max(1, nMid - 1)) * 1.66;
     const rho = Math.sqrt(Math.max(0, 1 - v * v));
@@ -319,13 +334,13 @@ function broadleafBushGeometry(hi, rng, qs) {
     const y = CROWN.cy + v * CROWN.ry * 0.78;
     const n = crownNormal(x, y, z);
     n[1] += 0.2;
-    canopyAt(rng() < 0.35 ? parts.canopyDark : parts.canopy, rng, x, y, z, n, 0.34 + rng() * 0.18, {});
+    canopyAt(rng() < 0.35 ? parts.canopyDark : parts.canopy, rng, x, y, z, n, 0.33 + rng() * 0.19, {});
   }
 
   // --- INNER LAYER: same envelope at 0.5 radius, always on `canopyDark`. This is the
   //     shaded interior that stops the bush reading hollow from below without lighting
   //     up (it sits in the shadow of the outer shell).
-  const nInner = Math.round((hi ? 118 : 64) * qs);
+  const nInner = Math.round((hi ? 128 : 68) * qs);
   for (let i = 0; i < nInner; i++) {
     const v = 1 - (i / Math.max(1, nInner - 1)) * 1.6;
     const rho = Math.sqrt(Math.max(0, 1 - v * v));
@@ -336,12 +351,12 @@ function broadleafBushGeometry(hi, rng, qs) {
     const y = CROWN.cy + v * CROWN.ry * 0.52;
     const n = crownNormal(x, y, z);
     n[1] += 0.1;
-    canopyAt(parts.canopyDark, rng, x, y, z, n, 0.32 + rng() * 0.16, { dark: true });
+    canopyAt(parts.canopyDark, rng, x, y, z, n, 0.31 + rng() * 0.17, { dark: true });
   }
 
   // --- young pale flush on the crown top (bright yellow-green growing tips)
   if (qs > 0.5) {
-    const nPale = Math.round((hi ? 24 : 14) * qs);
+    const nPale = Math.round((hi ? 28 : 16) * qs);
     for (let i = 0; i < nPale; i++) {
       const a = rng() * TAU;
       const y = CROWN.top - 0.08 - rng() * 0.3;
@@ -349,14 +364,14 @@ function broadleafBushGeometry(hi, rng, qs) {
       const rho = Math.sqrt(Math.max(0, 1 - v * v)) * 0.68;
       const x = Math.cos(a) * rho * CROWN.rx;
       const z = Math.sin(a) * rho * CROWN.rz;
-      canopyAt(parts.canopyPale, rng, x, y, z, [x * 0.8, 1.4 + rng() * 0.6, z * 0.8], 0.2 + rng() * 0.14, { pale: true, cell: 'pale' });
+      canopyAt(parts.canopyPale, rng, x, y, z, [x * 0.8, 1.4 + rng() * 0.6, z * 0.8], 0.19 + rng() * 0.15, { pale: true, cell: 'pale' });
     }
   }
 
   // --- real single leaves on the silhouette: sampled ON the crown shell (the first
   //     version scattered them at a flat radius, so the high ones floated outside the
   //     dome as detached tan "butterflies"), plus a handful of old dark ones underneath
-  const nLeaf = Math.round((hi ? 54 : 26) * qs);
+  const nLeaf = Math.round((hi ? 62 : 30) * qs);
   for (let i = 0; i < nLeaf; i++) {
     const a = rng() * TAU;
     const y = 0.42 + rng() * 1.02;
@@ -366,13 +381,13 @@ function broadleafBushGeometry(hi, rng, qs) {
     const x = Math.cos(a) * rr * CROWN.rx;
     const z = -Math.sin(a) * rr * CROWN.rz;
     const dark = rng() < 0.16;
-    push(dark ? parts.leafDark : parts.leaf, leafCard(0.2 + rng() * 0.1, 0.26 + rng() * 0.1, 'broad', {
+    push(dark ? parts.leafDark : parts.leaf, leafCard(0.19 + rng() * 0.12, 0.25 + rng() * 0.12, 'broad', {
       th0: 0.35 + rng() * 0.8, k: 1.0 + rng() * 0.5, roll: (rng() - 0.5) * 1.1, segs: 2, cols: 2, fold: 0.16,
     }), matrixFor(x, y, z, 0, a, 0));
   }
   // dead brown leaves caught in the inner bottom of the bush
   if (qs > 0.5) {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const a = rng() * TAU;
       const rr = 0.16 + rng() * 0.4;
       canopyAt(parts.canopyDark, rng, Math.cos(a) * rr, 0.24 + rng() * 0.2, -Math.sin(a) * rr,
@@ -382,31 +397,33 @@ function broadleafBushGeometry(hi, rng, qs) {
 
   // --- dead leaves on the ground: small brown diamonds mostly tucked under the bush
   //     (big ones at the rim read as floating paper confetti)
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 7; i++) {
     const a = rng() * TAU;
-    const rr = 0.1 + rng() * 0.3;
+    const rr = 0.1 + rng() * 0.32;
     push(parts.dead, deadLeafGeo(0.085 + rng() * 0.05, 0.045 + rng() * 0.03),
       matrixFor(Math.cos(a) * rr, 0.006 + rng() * 0.005, Math.sin(a) * rr, 0, rng() * TAU, 0));
   }
 
-  // --- wet litter under the bush: planar-UV mound + small sunken scraps
-  const mound = sphereGeo(0.5, { segW: 10, segH: 6, tile: 1.2 });
-  mound.scale(1, 0.055, 1);
+  // --- wet litter under the bush: planar-UV mound + small sunken scraps. The mound is
+  //     kept small / very low and its AO stays warm (a wide dark disc under the crown
+  //     read as a black ellipse punched into the ground — ART PASS 3 round 2).
+  const mound = sphereGeo(0.38, { segW: 12, segH: 6, tile: 1.2 });
+  mound.scale(1, 0.028, 1);
   mound.computeVertexNormals();
-  push(parts.litter, planarUV(mound, 1.15), matrixFor(0, 0.005, 0, 0, 0.5, 0));
-  for (let i = 0; i < 7; i++) {
+  push(parts.litter, planarUV(mound, 1.15), matrixFor(0, 0.004, 0, 0, 0.5, 0));
+  for (let i = 0; i < 9; i++) {
     const a = rng() * TAU;
-    const rr = 0.26 + rng() * 0.42;
+    const rr = 0.26 + rng() * 0.46;
     push(parts.litter, litterCard(0.1 + rng() * 0.1, 0.06 + rng() * 0.04, { tile: 1.1 }),
       matrixFor(Math.cos(a) * rr, 0.006 + rng() * 0.005, Math.sin(a) * rr, -1.53, rng() * TAU, 0));
   }
 
   // --- ground-cover tuft at the foot: ties the bush into the forest floor
-  const nGrass = Math.round(4 * qs);
+  const nGrass = Math.round(6 * qs);
   for (let i = 0; i < nGrass; i++) {
     const a = (i / nGrass) * TAU + rng() * 0.8;
-    const rr = 0.3 + rng() * 0.28;
-    push(parts.grass, grassQuad(0.34 + rng() * 0.16, 0.24 + rng() * 0.14, i === 0 ? 'cover' : 'tuft', {
+    const rr = 0.3 + rng() * 0.3;
+    push(parts.grass, grassQuad(0.32 + rng() * 0.18, 0.24 + rng() * 0.16, i === 0 ? 'cover' : 'tuft', {
       bend: 0.02 + rng() * 0.02, lean: (rng() - 0.5) * 0.05,
     }), matrixFor(Math.cos(a) * rr, -0.02, Math.sin(a) * rr, 0, rng() * TAU, 0));
   }
@@ -421,7 +438,7 @@ function broadleafBushGeometry(hi, rng, qs) {
     leafDark: merge(parts.leafDark),
     // leafLitter is a vertex-colour material as well
     dead: bakeVertexAO(merge(parts.dead), { ground: 0.5, floor: 0.66, noise: 0.08, seed: 41 }),
-    litter: bakeVertexAO(merge(parts.litter), { ground: 0.8, floor: 0.56, noise: 0.1, seed: 43 }),
+    litter: bakeVertexAO(merge(parts.litter), { ground: 1.25, floor: 0.95, noise: 0.08, seed: 43 }),
     grass: merge(parts.grass),
   };
 }

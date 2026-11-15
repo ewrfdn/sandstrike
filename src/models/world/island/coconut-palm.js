@@ -78,7 +78,7 @@ const PALM_VARIANTS = [
   {
     id: 'palm-a',
     seed: 0x9e11,
-    fronds: 17,
+    fronds: 20,
     bandGap: 0.235, // leaf scars every ~23 cm
     bandShade: 0.16,
     boots: 9,
@@ -92,7 +92,7 @@ const PALM_VARIANTS = [
   {
     id: 'palm-b',
     seed: 0x3fa5,
-    fronds: 18,
+    fronds: 22,
     bandGap: 0.265,
     bandShade: 0.2,
     boots: 11,
@@ -105,7 +105,15 @@ const PALM_VARIANTS = [
   },
 ];
 
-const FROND_ORDER = [0, 9, 4, 13, 2, 11, 6, 15, 1, 8, 5, 14, 3, 12, 7, 10, 17, 16];
+const FROND_ORDER = [0, 9, 4, 13, 2, 11, 6, 15, 1, 8, 5, 14, 3, 12, 7, 10, 17, 16, 19, 18];
+
+/**
+ * How deep the trunk sinks below the model origin on map builds (metres). The island
+ * beach props are instanced on the walkable surface, and the sand under a palm can sit
+ * 0.5-1.2 m below the authored y; a buried skirt + basal roots means the palm can never
+ * read as a floating cut cylinder (critic P0 c05-trunks-close).
+ */
+const BURIED = 1.9;
 
 // ---------------------------------------------------------------------------
 // local geometry kit (kept inside the model file: one model = one file)
@@ -201,10 +209,18 @@ function ringSweep(rings, { radial = 12, tile = 1.6, capTop = false, capBottom =
  * This is real geometry (normals shade it), not the old painted horizontal bands
  * that produced the V-shaped smears.
  */
-function trunkGeo(hi, variant) {
+function trunkGeo(hi, variant, buried = 0) {
   const radial = hi ? 12 : 9;
   const gap = variant.bandGap;
-  const rings = [{ y: -0.04, r: trunkR(0) * 1.05, dx: 0, dz: 0 }];
+  const rings = [];
+  // buried skirt: the lower trunk keeps its taper but widens into the sand, so a palm
+  // whose instance sits a metre above the actual beach surface never shows a cut disc
+  if (buried > 0) {
+    rings.push({ y: -buried, r: trunkR(0) * 1.32, dx: trunkDx(0), dz: trunkDz(0) });
+    rings.push({ y: -buried * 0.62, r: trunkR(0) * 1.2, dx: 0, dz: 0 });
+    rings.push({ y: -buried * 0.3, r: trunkR(0) * 1.1, dx: 0, dz: 0 });
+  }
+  rings.push({ y: -0.04, r: trunkR(0) * 1.05, dx: 0, dz: 0 });
   const steps = Math.max(9, Math.round((TRUNK_H - 0.1) / gap));
   for (let b = 0; b < steps; b++) {
     const y0 = 0.02 + b * gap;
@@ -260,6 +276,108 @@ function addBoots(bark, rng, variant) {
     const m = new THREE.Matrix4().makeBasis(out, tan, nrm);
     m.setPosition(trunkDx(y) + Math.cos(a) * r * 0.98, y, trunkDz(y) + Math.sin(a) * r * 0.98);
     pushGeo(bark, plateGeo(0.11 + rng() * 0.05, 0.065, 0.013, { bevel: 0.004, tile: 0.9 }), m);
+  }
+}
+
+/**
+ * Generic tapered tube through a polyline (used for the basal roots; the trunk itself
+ * uses the scar-ring sweep above). Normals are rebuilt from the swept surface.
+ */
+function rootTubeGeo(points, radiusAt, { radial = 4, tile = 1 } = {}) {
+  const n = points.length;
+  const stride = radial + 1;
+  const pos = [];
+  const nor = [];
+  const uv = [];
+  const idx = [];
+  const T = new THREE.Vector3();
+  const N = new THREE.Vector3();
+  const B = new THREE.Vector3();
+  const tmp = new THREE.Vector3();
+  let vAcc = 0;
+  for (let i = 0; i < n; i++) {
+    const a = points[Math.max(0, i - 1)];
+    const b = points[Math.min(n - 1, i + 1)];
+    T.subVectors(b, a).normalize();
+    if (i === 0) {
+      N.set(0, 1, 0);
+      if (Math.abs(T.dot(N)) > 0.92) N.set(1, 0, 0);
+      N.addScaledVector(T, -N.dot(T)).normalize();
+    } else {
+      N.addScaledVector(T, -N.dot(T));
+      if (N.lengthSq() < 1e-8) N.set(1, 0, 0).addScaledVector(T, -T.x);
+      N.normalize();
+    }
+    B.crossVectors(T, N).normalize();
+    if (i > 0) vAcc += points[i].distanceTo(points[i - 1]);
+    const r = radiusAt(i / (n - 1));
+    for (let j = 0; j <= radial; j++) {
+      const ang = (j / radial) * TAU;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      tmp.copy(N).multiplyScalar(ca).addScaledVector(B, sa);
+      pos.push(points[i].x + tmp.x * r, points[i].y + tmp.y * r, points[i].z + tmp.z * r);
+      nor.push(tmp.x, tmp.y, tmp.z);
+      uv.push((j / radial) * ((TAU * r) / tile), vAcc / tile);
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < radial; j++) {
+      const a0 = i * stride + j;
+      const a1 = a0 + 1;
+      const b0 = a0 + stride;
+      const b1 = b0 + 1;
+      idx.push(a0, b1, a1, a0, b0, b1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Basal root flare: a crown of woody surface roots splaying out of the trunk foot, plus a
+ * skirt of short root tassels. Coconut palms grow exactly this way on sand, and it removes
+ * the "clean cut cylinder standing on nothing" read of the old stage hero (critic P0).
+ * Roots stay at/above the model origin so the stage minY contract is unchanged.
+ */
+function addBaseRoots(list, rng, variant, buried = 0) {
+  const count = 8;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * TAU + rng() * 0.42;
+    const outR = 0.34 + rng() * 0.26;
+    const drop = buried > 0 ? -0.12 - rng() * 0.22 : 0.004 + rng() * 0.02;
+    const y0 = 0.34 + rng() * 0.34;
+    const r0 = 0.052 + rng() * 0.028;
+    const pts = [];
+    const steps = 6;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const rr = 0.05 + outR * Math.pow(t, 0.72);
+      pts.push(new THREE.Vector3(
+        Math.cos(a) * rr + Math.sin(t * 4.1 + i) * 0.03,
+        y0 * (1 - t) + drop * Math.pow(t, 1.5),
+        Math.sin(a) * rr + Math.cos(t * 3.7 + i * 1.3) * 0.03
+      ));
+    }
+    // 7 sides, not 4: a square-prism root read as a black wooden beam up close
+    pushGeo(list, rootTubeGeo(pts, (t) => r0 * (1 - t * 0.82) + 0.008, { radial: 7, tile: 1.0 }));
+  }
+  // short root tassels hugging the foot: they break the silhouette of the fat flare
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * TAU + rng() * 0.6;
+    const h = 0.12 + rng() * 0.16;
+    const rr = trunkR(0) * (0.98 + rng() * 0.1);
+    const pts = [
+      new THREE.Vector3(Math.cos(a) * rr, 0.02 + h, Math.sin(a) * rr),
+      new THREE.Vector3(Math.cos(a) * (rr + 0.03), 0.01 + h * 0.4, Math.sin(a) * (rr + 0.03)),
+      new THREE.Vector3(Math.cos(a) * (rr + 0.06), buried > 0 ? -0.1 : 0.002, Math.sin(a) * (rr + 0.06)),
+    ];
+    pushGeo(list, rootTubeGeo(pts, (t) => 0.016 * (1 - t * 0.55), { radial: 5, tile: 0.8 }));
   }
 }
 
@@ -494,11 +612,28 @@ function frondSpecs(hi, variant) {
       k,
       len,
       age,
-      cardSegs: hi ? 11 : 7,
-      cardRows: hi ? 2 : 2,
-      stations: hi ? 9 : 5,
-      leafLen: 0.42,
-      leafW: 0.058,
+      // finer pinnate fronds: more leaflet stations + a tip fan (critic P1 c07-sun)
+      cardSegs: hi ? 9 : 7,
+      cardRows: 2,
+      stations: hi ? 9 : 7,
+      leafLen: 0.5,
+      leafW: 0.05,
+      leafSegs: hi ? 2 : 1,
+    });
+  }
+  // young central flush: short upright fronds + a spiky heart fill the crown core so the
+  // palm does not read as a handful of big paddles on a pole
+  const young = hi ? 4 : 3;
+  for (let i = 0; i < young; i++) {
+    const yaw = (i / young) * TAU + 0.4 + (rng() - 0.5) * 0.3;
+    const th0 = 1.16 - i * 0.07;
+    const k = 1.1 - i * 0.08;
+    const radius = 0.5 + rng() * 0.22;
+    const len = radius * k;
+    specs.push({
+      yaw, th0, k, len, age: -0.25,
+      cardSegs: hi ? 5 : 4, cardRows: 2,
+      stations: hi ? 5 : 4, leafLen: 0.34, leafW: 0.042, leafSegs: 1,
     });
   }
   return specs;
@@ -511,19 +646,20 @@ function addFrond(wood, fronds, spec, rng, variant) {
   pushGeo(wood, rachisGeo(th0, k, len, 0.034, 0.007, { segments: 4, radial: 4 }), base);
   pushGeo(fronds, frondCardGeo(th0, k, len, spec.cardSegs, spec.cardRows), base);
   const B = new THREE.Vector3(0, 0, 1);
-  for (let j = 0; j < spec.stations; j++) {
-    const t = 0.12 + (j / (spec.stations - 1)) * 0.84;
+  const stations = spec.stations;
+  for (let j = 0; j < stations; j++) {
+    const t = 0.1 + (j / (stations - 1)) * 0.86;
     const p = arcPoint(th0, k, len, t);
     const T = new THREE.Vector3(Math.cos(p.angle), Math.sin(p.angle), 0);
     const N = new THREE.Vector3(-Math.sin(p.angle), Math.cos(p.angle), 0);
-    const scale = 0.48 + 0.62 * Math.sin(Math.PI * Math.min(1, t + 0.06));
+    const scale = 0.46 + 0.64 * Math.sin(Math.PI * Math.min(1, t + 0.06));
     for (const side of [-1, 1]) {
-      const llen = spec.leafLen * scale * (0.9 + rng() * 0.2);
+      const llen = spec.leafLen * scale * (0.88 + rng() * 0.24);
       const d = N.clone()
-        .multiplyScalar(side * (0.88 + rng() * 0.1))
-        .addScaledVector(T, 0.32 + rng() * 0.1)
-        .addScaledVector(B, side * (0.06 + (j % 2) * 0.05));
-      d.y -= 0.45; // leaflets hang below the frond plane
+        .multiplyScalar(side * (0.86 + rng() * 0.12))
+        .addScaledVector(T, 0.46 + rng() * 0.16) // more forward sweep = feather, not urchin
+        .addScaledVector(B, side * (0.05 + (j % 2) * 0.05));
+      d.y -= 0.52 + rng() * 0.12; // leaflets hang below the frond plane
       d.normalize();
       const wAxis = new THREE.Vector3().crossVectors(B, d).normalize();
       const nAxis = new THREE.Vector3().crossVectors(d, wAxis).normalize();
@@ -531,8 +667,28 @@ function addFrond(wood, fronds, spec, rng, variant) {
       partM.multiply(new THREE.Matrix4().makeRotationX((rng() - 0.5) * 0.4));
       const off = llen * 0.42;
       partM.setPosition(p.x + d.x * off, p.y + d.y * off, d.z * off);
-      pushGeo(fronds, leafletGeo(llen * 0.8, spec.leafW * (0.9 + rng() * 0.3), { segs: 2, droop: 0.16 }), base.clone().multiply(partM));
+      pushGeo(
+        fronds,
+        leafletGeo(llen * 0.82, spec.leafW * (0.88 + rng() * 0.34), { segs: spec.leafSegs, droop: 0.2 }),
+        base.clone().multiply(partM)
+      );
     }
+  }
+  // tip fan: three short leaflets at the very end of the rachis keep the silhouette frayed
+  const tip = arcPoint(th0, k, len, 0.99);
+  for (let side = -1; side <= 1; side++) {
+    const llen = spec.leafLen * 0.5;
+    const d = new THREE.Vector3(Math.cos(tip.angle), Math.sin(tip.angle), 0)
+      .multiplyScalar(0.7)
+      .addScaledVector(new THREE.Vector3(0, 0, 1), side * 0.55)
+      .normalize();
+    d.y -= 0.4;
+    d.normalize();
+    const wAxis = new THREE.Vector3().crossVectors(B, d).normalize();
+    const nAxis = new THREE.Vector3().crossVectors(d, wAxis).normalize();
+    const partM = new THREE.Matrix4().makeBasis(d, wAxis, nAxis);
+    partM.setPosition(tip.x, tip.y, 0);
+    pushGeo(fronds, leafletGeo(llen, spec.leafW * 0.9, { segs: 1, droop: 0.2 }), base.clone().multiply(partM));
   }
 }
 
@@ -546,9 +702,13 @@ function palmGeometry(hi, variant) {
   const fronds = [];
   const nuts = [];
 
-  pushGeo(wood, trunkGeo(hi, variant));
+  // map palms sink a 1.9 m skirt below the origin (they are planted on the walkable sand,
+  // which can be well below the authored y); the stage hero must stay at exactly y = 0
+  const buried = hi ? 0 : BURIED;
+  pushGeo(wood, trunkGeo(hi, variant, buried));
   const trunkVerts = wood[0].attributes.position.count;
   addBoots(wood, rng, variant);
+  addBaseRoots(wood, rng, variant, buried);
   addCollar(wood, rng, variant);
   addCoconuts(nuts, rng, variant);
 
@@ -573,15 +733,18 @@ function palmGeometry(hi, variant) {
   const coco = bakeVertexAO(mergeList(nuts), { ground: 5.0, floor: 0.82, noise: 0.06, seed: 23 });
   const frond = mergeList(fronds);
 
-  // Rest the lowest point on the ground plane (dead-frond tips may touch the soil).
-  const geos = [bark, coco, frond].filter(Boolean);
-  let minY = Infinity;
-  for (const g of geos) {
-    const pos = g.attributes.position;
-    for (let i = 1; i < pos.array.length; i += 3) if (pos.array[i] < minY) minY = pos.array[i];
-  }
-  if (Number.isFinite(minY) && Math.abs(minY) > 1e-4) {
-    for (const g of geos) g.translate(0, -minY, 0);
+  // Stage hero: rest the lowest point on the ground plane so the model is exactly planted
+  // (minY = 0). Map builds keep the buried skirt displaced below the origin.
+  if (hi) {
+    const geos = [bark, coco, frond].filter(Boolean);
+    let minY = Infinity;
+    for (const g of geos) {
+      const pos = g.attributes.position;
+      for (let i = 1; i < pos.array.length; i += 3) if (pos.array[i] < minY) minY = pos.array[i];
+    }
+    if (Number.isFinite(minY) && Math.abs(minY) > 1e-4) {
+      for (const g of geos) g.translate(0, -minY, 0);
+    }
   }
   return { bark, coco, frond };
 }
@@ -619,10 +782,14 @@ function tintScarUnderside(geo, trunkVerts, variant) {
 // ---------------------------------------------------------------------------
 
 function buildCoconutPalms(ctx, preview) {
+  // Island maps publish the walkable sand height; beach palms must sit on it or they read
+  // as floating cut cylinders (critic P0 c05-trunks-close). Stage / outpost builds have no
+  // ground sampler and keep the authored y.
+  const ground = typeof ctx.groundHeight === 'function' ? ctx.groundHeight : null;
   const items = (island(ctx).coconutPalms || []).map((p) => ({
     x: p.x,
     z: p.z,
-    y: p.y ?? 0,
+    y: (p.y ?? 0) + (ground ? ground(p.x, p.z) : 0),
     ry: p.ry ?? 0,
     s: p.s ?? 1,
   }));
