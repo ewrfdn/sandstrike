@@ -20,8 +20,11 @@
  *   { model: string, x: number, y: number, z: number, ry: number, s: number }
  *
  * v2 edits payload (spec MAP_EDITOR_V2_SPEC §2):
- *   edits:  [{ target: '<categoryId>:<index>', x, z, ry, s, removed }]
- *   extras: [{ target: '<categoryId>', from: <index>, x, z, ry, s }]
+ *   edits:  [{ target: '<categoryId>:<index>', x, y, z, ry, s, removed }]
+ *   extras: [{ target: '<categoryId>', from: <index>, x, y, z, ry, s }]
+ *
+ * `y` is the optional v2.1 visual height lift (metres, -20..200) — only categories
+ * with `supports.height` accept it (hero objects stay move-only).
  */
 
 const API_BASE = '/api/editor';
@@ -29,8 +32,8 @@ const API_BASE = '/api/editor';
 /** Field order the server writes/serialises; also the only accepted keys. */
 export const PLACEMENT_FIELDS = Object.freeze(['model', 'x', 'y', 'z', 'ry', 's']);
 
-/** Numeric transform keys a v2 edit/extras entry may carry. */
-export const EDIT_TRANSFORM_FIELDS = Object.freeze(['x', 'z', 'ry', 's']);
+/** Numeric transform keys a v2 edit/extras entry may carry (`y` = height lift). */
+export const EDIT_TRANSFORM_FIELDS = Object.freeze(['x', 'y', 'z', 'ry', 's']);
 
 /** Read a JSON body defensively (a crashed server may answer HTML). */
 async function readPayload(response) {
@@ -190,7 +193,7 @@ export function normalizeEdit(edit) {
 
 /**
  * Normalise one duplicate (`extra`) for the strict server schema.
- * @param {{target:string, from:number, x?:number, z?:number, ry?:number, s?:number}} extra
+ * @param {{target:string, from:number, x?:number, y?:number, z?:number, ry?:number, s?:number}} extra
  */
 export function normalizeExtra(extra) {
   const source = extra || {};

@@ -38,6 +38,9 @@ const POSITION_MIN = -500;
 const POSITION_MAX = 500;
 const SCALE_MIN = 0.05;
 const SCALE_MAX = 10;
+/** v2.1: authored-object visual lift range (spec MAP_EDITOR_V2_1_SPEC §1). */
+const AUTHORED_Y_MIN = -20;
+const AUTHORED_Y_MAX = 200;
 
 const messageOf = (error) => String((error && error.message) || error || 'unknown error');
 const fmt = (value, digits = 2) => (Number.isFinite(value) ? Number(value).toFixed(digits) : '—');
@@ -668,6 +671,9 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const authoredSupports = (authoredRecord && authoredRecord.supports) || {};
   const authoredIsRemoved = Boolean(authoredRecord && authoredRecord.removed);
   const authoredCanReset = Boolean(authoredRecord && isAuthoredChanged(authoredRecord));
+  // v2.1 height/lift (spec MAP_EDITOR_V2_1_SPEC §1): visual-only Y offset.
+  const authoredHeightSupported = Boolean(authoredSupports.height);
+  const authoredY = authoredRecord && Number.isFinite(authoredRecord.y) ? authoredRecord.y : 0;
 
   // `state().lastSave` is v2 `{edits, placements, savedAt}`; v1 flat payloads are
   // still rendered so old probes/deep links keep working.
@@ -914,7 +920,9 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                           <span className="mpe-authored-row-cat">{record.categoryId}</span>
                         </span>
                         <span className="mpe-authored-row-pos">
-                          {fmt(record.x, 1)} / {fmt(record.z, 1)}
+                          {record.supports?.height && Math.abs(Number(record.y) || 0) > 1e-6
+                            ? `x ${fmt(record.x, 1)} · y ${fmt(record.y, 1)} · z ${fmt(record.z, 1)}`
+                            : `x ${fmt(record.x, 1)} · z ${fmt(record.z, 1)}`}
                         </span>
                         <span
                           className="mpe-placed-del"
@@ -961,6 +969,9 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                 <kbd>DEL</kbd> <span>删除 / DELETE（原有对象亦可）</span>
               </li>
               <li>
+                <kbd>CTRL+D</kbd> <span>快速复制 / DUPLICATE（放置物 + 原有对象）</span>
+              </li>
+              <li>
                 <kbd>ESC</kbd> <span>取消选中 / DESELECT</span>
               </li>
               <li>
@@ -971,7 +982,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
               </li>
             </ul>
             <div className="mpe-hints-note">
-              点击地图上的原有模型 = 选中编辑 · YAW/SCALE 视类别支持
+              点击地图上的原有模型 = 选中编辑 · YAW/SCALE/Y 视类别支持
               <br />
               Click an original map model to edit it (edits.json overlay).
             </div>
@@ -1102,7 +1113,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                 data-testid="editor-authored-inspector"
                 data-authored-id={authoredRecord.id}
                 data-authored-category={authoredRecord.categoryId}
+                data-authored-height={authoredHeightSupported ? '1' : '0'}
+                data-authored-y={authoredY}
                 data-authored-supports={[
+                  authoredSupports.height ? 'height' : '',
                   authoredSupports.yaw ? 'yaw' : '',
                   authoredSupports.scale ? 'scale' : '',
                   authoredSupports.remove ? 'remove' : '',
@@ -1139,7 +1153,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                   </div>
                 ) : null}
 
-                <div className="mpe-vector-grid mpe-vector-grid--2">
+                <div className="mpe-vector-grid mpe-vector-grid--3">
                   <NumericField
                     key={`authored-x-${authoredRecord.id}`}
                     value={authoredRecord.x}
@@ -1152,6 +1166,25 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                     disabled={authoredIsRemoved}
                     title={authoredIsRemoved ? '已删除的对象不可移动 · removed objects cannot be moved' : '世界坐标 X / world X'}
                     onCommit={(value) => updateAuthored(authoredRecord.id, { x: value })}
+                  />
+                  <NumericField
+                    key={`authored-y-${authoredRecord.id}`}
+                    value={authoredY}
+                    min={AUTHORED_Y_MIN}
+                    max={AUTHORED_Y_MAX}
+                    digits={3}
+                    step={0.1}
+                    unit="m"
+                    ariaLabel="Y"
+                    disabled={!authoredHeightSupported || authoredIsRemoved}
+                    title={
+                      !authoredHeightSupported
+                        ? '该类别不支持高度 / Y is not supported for this category'
+                        : authoredIsRemoved
+                          ? '已删除的对象不可移动 · removed objects cannot be moved'
+                          : 'Y = 视觉抬升（碰撞仍在原地）/ visual lift only — collision stays at ground XZ'
+                    }
+                    onCommit={(value) => updateAuthored(authoredRecord.id, { y: value })}
                   />
                   <NumericField
                     key={`authored-z-${authoredRecord.id}`}
@@ -1167,6 +1200,13 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                     onCommit={(value) => updateAuthored(authoredRecord.id, { z: value })}
                   />
                 </div>
+                {authoredHeightSupported ? (
+                  <div className="mpe-authored-lift-note" data-testid="editor-authored-lift-note">
+                    Y = 视觉抬升（碰撞仍在原地）
+                    <br />
+                    <span className="mpe-dim">Visual lift only — collision stays at ground XZ.</span>
+                  </div>
+                ) : null}
 
                 <div className={`mpe-slider-field${!authoredSupports.yaw ? ' is-unsupported' : ''}`}>
                   <div className="mpe-slider-head">
@@ -1301,10 +1341,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                         ? '该类别不支持复制 / duplicate unsupported'
                         : authoredIsRemoved
                           ? '先重置删除再复制 / reset the removal first'
-                          : '复制这个原有对象 / duplicate this original object'
+                          : '复制这个原有对象 / duplicate this original object (Ctrl+D)'
                     }
                   >
-                    DUPLICATE
+                    DUPLICATE <kbd>CTRL+D</kbd>
                   </button>
                   <button
                     type="button"

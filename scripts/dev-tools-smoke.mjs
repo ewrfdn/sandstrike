@@ -26,7 +26,10 @@
  *      duplicates authored objects in memory, SAVE writes the edits.json override
  *      layer, REVERT restores both overlays, and a fresh editor load recovers the
  *      authored edits (with the pristine sandbox map data).
- *   6. Screenshots + a machine-readable summary land in shots/.
+ *   6. Map editor v2.1: authored objects take a Y height (visual lift), the
+ *      selected placement / original object can be quick-duplicated with Ctrl+D,
+ *      and Y survives SAVE + a fresh editor load.
+ *   7. Screenshots + a machine-readable summary land in shots/.
  *
  * The script starts its own Vite dev server on 127.0.0.1:5199 unless TOOLS_URL is
  * set (then it reuses that server). Requires local Chrome + playwright-core.
@@ -489,6 +492,8 @@ try {
           out.selectedAuthored = editor.state().selected;
           const moved = editor.updateAuthored(crate.id, { x: 4.5, z: 11.25, ry: 0.42, s: 0.9 });
           out.crateAfter = moved && { x: moved.x, z: moved.z, ry: moved.ry, s: moved.s };
+          const lifted = editor.updateAuthored(crate.id, { y: 2.5 });
+          out.crateY = lifted && lifted.y;
           const duplicate = editor.duplicateAuthored(crate.id);
           out.duplicate = duplicate && { id: duplicate.id, extra: duplicate.extra };
         }
@@ -498,6 +503,25 @@ try {
           out.tupleRemoved = editor.removeAuthored(tuple.id);
         }
         if (hero) out.heroAfter = editor.updateAuthored(hero.id, { x: 1.5, z: 7.5 });
+
+        // v2.1 Ctrl+D quick duplicate: placement first, then an authored original.
+        editor.select(0);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true }));
+        out.placementsAfterCtrlD = editor.state().placements.length;
+        out.ctrlDSelected = editor.state().selectedIndex;
+        if (Number.isInteger(out.ctrlDSelected) && out.ctrlDSelected > 0) {
+          editor.removePlacement(out.ctrlDSelected);
+        }
+        out.placementsAfterCtrlDCleanup = editor.state().placements.length;
+        const barrel = authored.find((record) => record.categoryId === 'props.barrels' && record.supports.duplicate);
+        if (barrel) {
+          editor.selectAuthored(barrel.id);
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true }));
+          out.extrasAfterCtrlD = editor.state().authored.extras;
+          const extraBarrel = editor.getAuthored().find((record) => record.extra && record.categoryId === 'props.barrels');
+          if (extraBarrel) editor.removeAuthored(extraBarrel.id);
+          out.extrasAfterCtrlDCleanup = editor.state().authored.extras;
+        }
         out.authoredState = editor.state().authored;
         out.authoredGroups = editor.state().authoredGroups;
         out.editsDirty = editor.state().editsDirty;
@@ -526,6 +550,19 @@ try {
       'editor moves/rotates/scales an original object',
       editChecks.crateAfter?.x === 4.5 && editChecks.crateAfter?.z === 11.25 && editChecks.crateAfter?.ry === 0.42 && editChecks.crateAfter?.s === 0.9,
       JSON.stringify(editChecks.crateAfter),
+    );
+    check('editor raises an original object (Y height)', editChecks.crateY === 2.5, `y=${editChecks.crateY}`);
+    check(
+      'Ctrl+D duplicates the selected placement next to it',
+      editChecks.placementsAfterCtrlD === editChecks.afterRemove + 1
+        && editChecks.ctrlDSelected === editChecks.afterRemove
+        && editChecks.placementsAfterCtrlDCleanup === editChecks.afterRemove,
+      `${editChecks.afterRemove} -> ${editChecks.placementsAfterCtrlD} (selected ${editChecks.ctrlDSelected}) -> ${editChecks.placementsAfterCtrlDCleanup}`,
+    );
+    check(
+      'Ctrl+D duplicates the selected original object next to it',
+      editChecks.extrasAfterCtrlD >= 2 && editChecks.extrasAfterCtrlDCleanup === 1,
+      `extras ${editChecks.extrasAfterCtrlD} -> ${editChecks.extrasAfterCtrlDCleanup}`,
     );
     check('editor duplicates an original object', editChecks.duplicate?.extra === true && /:x\d+$/.test(editChecks.duplicate?.id || ''), JSON.stringify(editChecks.duplicate));
     check(
@@ -583,8 +620,8 @@ try {
       const savedHero = savedEdits?.edits?.find((entry) => entry.target === heroTarget);
       const savedExtra = savedEdits?.extras?.find((entry) => entry.target === 'props.crates');
       check(
-        'SAVE wrote edits.json to the map folder (move/rotate/scale)',
-        !!savedCrate && savedCrate.x === 4.5 && savedCrate.z === 11.25 && savedCrate.ry === 0.42 && savedCrate.s === 0.9,
+        'SAVE wrote edits.json to the map folder (move/rotate/scale/height)',
+        !!savedCrate && savedCrate.x === 4.5 && savedCrate.z === 11.25 && savedCrate.ry === 0.42 && savedCrate.s === 0.9 && savedCrate.y === 2.5,
         JSON.stringify(savedCrate),
       );
       check('SAVE wrote the removed original object', !!savedTuple && savedTuple.removed === true, JSON.stringify(savedTuple));
@@ -635,7 +672,7 @@ try {
           placements: Array.isArray(state.placements) ? state.placements : null,
           authored: state.authored || null,
           authoredGroups: state.authoredGroups ?? null,
-          crate: crate ? { x: crate.x, z: crate.z, ry: crate.ry, s: crate.s, removed: crate.removed } : null,
+          crate: crate ? { x: crate.x, y: crate.y, z: crate.z, ry: crate.ry, s: crate.s, removed: crate.removed } : null,
           hero: hero ? { x: hero.x, z: hero.z } : null,
         };
       }, { crateTarget: savedCrateTarget, heroTarget: savedHeroTarget });
@@ -662,6 +699,7 @@ try {
           && persisted.authored?.removed >= 1
           && persisted.authored?.extras >= 1
           && persisted.crate?.x === 4.5
+          && persisted.crate?.y === 2.5
           && persisted.crate?.z === 11.25
           && persisted.crate?.ry === 0.42
           && persisted.crate?.s === 0.9

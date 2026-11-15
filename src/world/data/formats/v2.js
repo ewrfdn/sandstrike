@@ -34,7 +34,7 @@ import {
   SPAWN_RESOLVE_DEFAULTS,
 } from './v1.js';
 import { buildWarnings, resolveEnemySpawns } from '../collision.js';
-import { applyLayoutEdits, normalizeEdits } from '../editable.js';
+import { applyLayoutEdits, detachLiftedLayoutObjects, normalizeEdits } from '../editable.js';
 
 export const FORMAT = 'sandstrike/map@2';
 
@@ -534,9 +534,10 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
   // --------------------------------------------------------- edits overlay (v2)
   // Applied after the layout exists and before the colliders are derived, so moved /
   // rotated / scaled / removed / duplicated island objects (and reused props) carry
-  // their collision boxes with them.
+  // their collision boxes with them. v2.1 `y` lifts are collected here and detached after
+  // the collision / spawn pass below, so their footprints stay on the ground.
   const edits = normalizeEdits(parts.edits);
-  applyLayoutEdits(layout, edits, FORMAT);
+  const applied = applyLayoutEdits(layout, edits, FORMAT);
 
   // ------------------------------------------------------------- collision set
   // Derive from the EDITED arrays. The island campfire lives in `layout.hero.campfire`
@@ -572,6 +573,12 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
   });
   const enemySpawns = resolveEnemySpawns(candidates, collisionBoxes, playerSpawn, resolve);
   const warnings = buildWarnings(collisionBoxes, enemySpawns, playerSpawn, resolve);
+
+  // v2.1 lifted objects: detached AFTER collision boxes / enemy spawns were derived so the
+  // footprints stay grounded at the authored XZ. Builders skip them; `src/world/lifted.js`
+  // rebuilds the authored instances raised by their `y`.
+  const lifted = detachLiftedLayoutObjects(layout, applied.lifted);
+
   const landmarks = (spawnsPart.landmarks ?? [])
     .filter((entry) => Number.isFinite(entry?.x) && Number.isFinite(entry?.z))
     .map((entry) => ({ x: +Number(entry.x).toFixed(2), z: +Number(entry.z).toFixed(2), name: String(entry.name ?? 'LANDMARK') }));
@@ -598,6 +605,11 @@ export function normalize({ id: mapId, manifest = {}, parts = {} }) {
     placements,
     /** Applied map-editor v2 override layer (`edits.json`), empty for the shipped game. */
     edits,
+    /**
+     * v2.1 runtime visual-lift plan (`[{ categoryId, entry, y }]`): detached from `layout`
+     * after their grounded footprints were derived; `src/world/lifted.js` builds them.
+     */
+    lifted,
     layout,
     terrain,
     environment,

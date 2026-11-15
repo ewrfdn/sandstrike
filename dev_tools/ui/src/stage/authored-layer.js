@@ -25,6 +25,13 @@
  *   3. `applyAuthoredTransform()` keeps the wrapper in sync, `disposeAuthoredGroup()`
  *      frees everything (revert / dispose).
  *
+ * v2.1 (MAP_EDITOR_V2_1_SPEC §1): records carry an optional visual height lift —
+ * `base.y` is always 0 (the original ground placement) while `current.y` comes from the
+ * edits overlay (`y`, -20..200 m) and is applied to the wrapper group; the serialiser
+ * writes `y` back only for categories whose `supports.height` allows it (hero objects
+ * stay move-only). The lift is purely visual in the game: runtime collision / spawns
+ * remain at the original ground XZ.
+ *
  * Single-instance data clone rules (§6.1): every editable dataPath is emptied, hero
  * singletons fall back to a zero baseline, all v2 `layout.island.*` keys are cleared and
  * `ctx.data.dressing` request lists are emptied (so a per-instance `buildCloths()` never
@@ -91,6 +98,9 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const POSITION_LIMIT = 500;
 const SCALE_MIN = 0.05;
 const SCALE_MAX = 10;
+/** Authored-object lift (v2.1): relative to the original ground placement, metres. */
+const HEIGHT_MIN = -20;
+const HEIGHT_MAX = 200;
 const ROUND_POSITION = 3;
 const ROUND_YAW = 4;
 const ROUND_SCALE = 3;
@@ -853,6 +863,11 @@ function normalisePatch(record, patch) {
     const value = Number(patch.s);
     if (Number.isFinite(value)) out.s = round(clamp(value, SCALE_MIN, SCALE_MAX), ROUND_SCALE);
   }
+  // v2.1: Y is a relative visual lift, only for categories that build array entries.
+  if (record?.supports?.height && Object.prototype.hasOwnProperty.call(patch, 'y')) {
+    const value = Number(patch.y);
+    if (Number.isFinite(value)) out.y = round(clamp(value, HEIGHT_MIN, HEIGHT_MAX), ROUND_POSITION);
+  }
   return out;
 }
 
@@ -875,9 +890,12 @@ export function listAuthoredRecords(worldCtx, edits = null) {
 
   for (const object of objects) {
     const category = categories.get(object.categoryId) || null;
+    // v2.1: base.y is always 0 — Y is a purely visual lift relative to the original
+    // ground placement (the runtime keeps collision/spawns at the un-lifted XZ). Any
+    // authored `y` comes from the edits/extras overlay below.
     const base = {
       x: finite(object.x, 0),
-      y: finite(object.y, 0),
+      y: 0,
       z: finite(object.z, 0),
       ry: finite(object.ry, 0),
       s: finite(object.s, 1),
@@ -1000,9 +1018,12 @@ export function summariseAuthoredRecord(record) {
 
 /**
  * Serialise the in-memory overlay into the `edits.json` / API payload shape:
- * `{ version: 1, edits: [{target,x,z,ry?,s?,removed?}], extras: [{target,from,x,z,ry?,s?}] }`.
- * `ry` / `s` are only emitted for categories whose `supports` allow them (the server
- * rejects unsupported fields).
+ * `{ version: 1, edits: [{target,x,z,ry?,s?,y?,removed?}],
+ *    extras: [{target,from,x,z,ry?,s?,y?}] }`.
+ * `ry` / `s` / `y` are only emitted for categories whose `supports` allow them (the
+ * server rejects unsupported fields). `y` (v2.1) is emitted when the category supports
+ * height and the object is actually lifted (non-zero), so an empty overlay stays empty
+ * and the payload round-trips `{x,y,z,ry,s}`.
  *
  * @param {Array<object>} records authored records
  * @returns {{version:number, edits:object[], extras:object[]}}
@@ -1011,6 +1032,11 @@ export function serialiseAuthoredEdits(records) {
   const list = Array.isArray(records) ? records : [];
   const edits = [];
   const extras = [];
+  const heightOf = (record, supports) => {
+    if (!supports.height) return null;
+    const y = round(finite(record.current?.y, 0), ROUND_POSITION);
+    return y !== 0 ? y : null;
+  };
   for (const record of list) {
     if (!record) continue;
     const supports = record.supports || {};
@@ -1018,6 +1044,8 @@ export function serialiseAuthoredEdits(records) {
       const entry = { target: record.categoryId, from: record.index };
       entry.x = round(finite(record.current?.x, 0), ROUND_POSITION);
       entry.z = round(finite(record.current?.z, 0), ROUND_POSITION);
+      const y = heightOf(record, supports);
+      if (y !== null) entry.y = y;
       if (supports.yaw) entry.ry = round(finite(record.current?.ry, 0), ROUND_YAW);
       if (supports.scale) entry.s = round(finite(record.current?.s, 1), ROUND_SCALE);
       extras.push(entry);
@@ -1031,6 +1059,8 @@ export function serialiseAuthoredEdits(records) {
     const edit = { target: record.id };
     edit.x = round(finite(record.current?.x, 0), ROUND_POSITION);
     edit.z = round(finite(record.current?.z, 0), ROUND_POSITION);
+    const y = heightOf(record, supports);
+    if (y !== null) edit.y = y;
     if (supports.yaw) edit.ry = round(finite(record.current?.ry, 0), ROUND_YAW);
     if (supports.scale) edit.s = round(finite(record.current?.s, 1), ROUND_SCALE);
     edits.push(edit);

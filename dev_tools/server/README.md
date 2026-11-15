@@ -17,7 +17,7 @@ src/config/maps/<mapId>/edits.json        # v2：原有地图对象的覆盖层�
                                             └──────────────────────────────────┘
 ```
 
-设计/契约见 [`../MAP_EDITOR_SPEC.md`](../MAP_EDITOR_SPEC.md) §4 与 [`../MAP_EDITOR_V2_SPEC.md`](../MAP_EDITOR_V2_SPEC.md) §5；实现只依赖 Node 内置模块（`http` / `fs` / `path` / `crypto`），**没有任何新依赖**。
+设计/契约见 [`../MAP_EDITOR_SPEC.md`](../MAP_EDITOR_SPEC.md) §4、[`../MAP_EDITOR_V2_SPEC.md`](../MAP_EDITOR_V2_SPEC.md) §5 与 [`../MAP_EDITOR_V2_1_SPEC.md`](../MAP_EDITOR_V2_1_SPEC.md) §1；实现只依赖 Node 内置模块（`http` / `fs` / `path` / `crypto`），**没有任何新依赖**。
 
 ## 运行方式
 
@@ -183,11 +183,11 @@ maps 根下的 `map.json` + 声明的部件 JSON 会被对应 format adapter（`
   "relativeFile": "island-01/edits.json",
   "version": 1,
   "edits": [
-    { "target": "island.flora.jungleTrees:0", "x": 12.5, "z": -7.5, "ry": 1.25, "s": 2 },
+    { "target": "island.flora.jungleTrees:0", "x": 12.5, "y": 6.5, "z": -7.5, "ry": 1.25, "s": 2 },
     { "target": "island.shore.canoes:0", "removed": true }
   ],
   "extras": [
-    { "target": "island.flora.bambooClumps", "from": 0, "x": -10, "z": 4, "ry": 0.5, "s": 1.25 }
+    { "target": "island.flora.bambooClumps", "from": 0, "x": -10, "y": 3.75, "z": 4, "ry": 0.5, "s": 1.25 }
   ]
 }
 ```
@@ -196,7 +196,7 @@ maps 根下的 `map.json` + 声明的部件 JSON 会被对应 format adapter（`
 - 文件损坏（非 JSON / 顶层不是对象 / `edits` 或 `extras` 不是数组 / 条目结构不合法 /
   超过 5000 / 500 条）→ **500 `BAD_EDITS_FILE`**（带 `issues`）。与 placements 一样，
   绝不把损坏文件当空数据返回，避免编辑器保存时覆盖掉原始覆盖层。
-- 已有条目按原样规范化返回（只保留已知字段；`removed` 可为 `true`/`false`）。
+- 已有条目按原样规范化返回（只保留已知字段；`removed` 可为 `true`/`false`，`y` 原样返回）。
 
 ### `PUT /api/editor/maps/:id/edits`
 
@@ -206,11 +206,11 @@ maps 根下的 `map.json` + 声明的部件 JSON 会被对应 format adapter（`
 {
   "version": 1,
   "edits": [
-    { "target": "props.crates:3", "x": 1.25, "z": -3.5, "ry": 0.5, "s": 1.25 },
+    { "target": "props.crates:3", "x": 1.25, "y": 2.5, "z": -3.5, "ry": 0.5, "s": 1.25 },
     { "target": "props.looseCrates:0", "removed": true }
   ],
   "extras": [
-    { "target": "props.crates", "from": 3, "x": 5, "z": 8, "ry": 0.25, "s": 1.5 }
+    { "target": "props.crates", "from": 3, "x": 5, "y": -2.25, "z": 8, "ry": 0.25, "s": 1.5 }
   ]
 }
 ```
@@ -231,12 +231,16 @@ maps 根下的 `map.json` + 声明的部件 JSON 会被对应 format adapter（`
 
 - 校验通过后**原子写** `<mapsRoot>/<id>/edits.json`：同目录 `.edits.json.<pid>.<random>.tmp`
   → `fsync` → `rename`；序列化 2 空格、顶层字段顺序 `version,edits,extras`、edit 条目
-  `target,x,z,ry,s[,removed]`、extra 条目 `target,from,x,z,ry,s`、结尾恰好一个换行。
+  `target,x,y,z,ry,s[,removed]`、extra 条目 `target,from,x,y,z,ry,s`、结尾恰好一个换行；
+  `y` 只在请求提供时才写出。
 - 语义校验使用**沙箱地图的原始数据**：读 `<mapsRoot>/<id>/map.json` 声明的地图部件（忽略
   `edits` / `placements` 部件），跑对应 format adapter 的 `normalize()`，再
   `listEditableObjects()` 得到合法的类别 / 索引范围 / 能力表。原始 JSON 与 `edits.json`
   都不需要存在于沙箱的其它位置。
 - 校验失败**不会写盘**，失败响应带 `{ ok:false, error, code, issues:[{index,field,message}] }`。
+- v2.1 `y` 是**纯视觉抬升**（相对原地面摆放的米数）：运行时把该实例从 layout 摘出、单独构建成
+  一个 Group 后设 `position.y = y`，碰撞盒 / 敌人出生点仍按原地面的 XZ 生成；server 只负责
+  字段范围与 `supports.height` 能力校验，不改变该语义。
 
 ### 校验规则（PUT 与 GET 读旧文件共用）
 
@@ -254,19 +258,20 @@ placements：
 | `ry`：可选（默认 0），任意有限 number（弧度） | 400 `INVALID_PLACEMENTS` |
 | `s`：可选（默认 1），有限 number，范围 `[0.05, 10]` | 400 `INVALID_PLACEMENTS` |
 
-edits（v2）：
+edits（v2 / v2.1）：
 
 | 规则 | 失败 |
 | --- | --- |
 | 请求体必须是 JSON 对象，只允许 `version` / `edits` / `extras` | 400 `BAD_BODY` |
 | `version` 可选，必须正整数 | 400 `BAD_BODY` |
 | `edits` / `extras` 可选，必须是数组（`edits` ≤ 5000，`extras` ≤ 500） | 400 `BAD_EDITS` / `BAD_EXTRAS` |
-| edit 条目只允许 `target,x,z,ry,s,removed` 且至少含一个改动字段；extra 条目只允许 `target,from,x,z,ry,s`，`from` 与 `x`/`z` 必填 | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| edit 条目只允许 `target,x,y,z,ry,s,removed` 且至少含一个改动字段；extra 条目只允许 `target,from,x,y,z,ry,s`，`from` 与 `x`/`z` 必填 | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
 | edit `target` = `<categoryId>:<index>`（索引非负整数、无前导零）；extra `target` = 裸 categoryId | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
 | 同一 `target` 在 `edits` 中重复 | 400 `INVALID_EDITS` |
 | `target` 的 category 不存在于该地图 / index 超出该类别原始对象数 | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
 | 只接受类别支持的字段：`ry` 需 `supports.yaw`，`s` 需 `supports.scale`，`removed` 需 `supports.remove`，extras 需 `supports.duplicate`（能力表来自 `src/world/data/editable.js`；hero 只有移动，路灯/沙袋等 tuple 类别无 yaw/scale） | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
-| `x` / `z` 有限且 `[-500, 500]`；`s` 有限且 `[0.05, 10]`；`ry` 任意有限；`removed` 必须是 boolean | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
+| v2.1 `y`（纯视觉抬升高度）：仅 `supports.height` 的类别允许（全部数组类别；`hero.*` 一律拒绝）；`removed: true` 的条目不能再带 `y`；`removed: false` 可与 `y` 共存 | 400 `INVALID_EDITS` / `INVALID_EXTRAS`（issue `y`） |
+| `x` / `z` 有限且 `[-500, 500]`；`y` 有限且 `[-20, 200]`；`s` 有限且 `[0.05, 10]`；`ry` 任意有限；`removed` 必须是 boolean | 400 `INVALID_EDITS` / `INVALID_EXTRAS` |
 
 通用：
 

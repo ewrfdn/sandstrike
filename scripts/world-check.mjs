@@ -10,7 +10,10 @@
  *   1. folder name == manifest id == registry id; format is known; every referenced part
  *      file exists (and every expected part is referenced);
  *   2. `MAP_SOURCES` (src/config/maps/index.js) and the folders on disk agree both ways;
- *   3. `loadMap(id)` succeeds, `validateMapData()` passes, `warnings` is empty;
+ *   3. `loadMap(id, { includeEdits:false })` (the pristine authored layout — `edits.json`
+ *      is user data, not authored-map contract) succeeds, `validateMapData()` passes and
+ *      `warnings` is empty; the shipped overlay must still LOAD through `loadMap(id)` and
+ *      validate via `validateMapEdits()` (shape / categories / v2.1 lifted plan);
  *   4. collisionBoxes > 0, no degenerate / non-finite boxes, nothing far outside bounds;
  *   5. enemySpawns >= that map's `resolve.minCount` (default 8), every spawn unblocked;
  *   6. playerSpawn inside bounds and not embedded in a collider;
@@ -134,12 +137,13 @@ export async function checkMaps({ log = console.log, error = console.error, quie
   let loadMap;
   let listMaps;
   let validateMapData;
+  let validateMapEdits;
   let DEFAULT_MAP_ID;
   let knownFormats;
   let MAP_SOURCES;
   try {
     const dataLayer = await import(pathToFileURL(join(ROOT, 'src/world/data/index.js')).href);
-    ({ loadMap, listMaps, validateMapData, DEFAULT_MAP_ID } = dataLayer);
+    ({ loadMap, listMaps, validateMapData, validateMapEdits, DEFAULT_MAP_ID } = dataLayer);
     knownFormats = dataLayer.MAP_FORMATS ?? [dataLayer.MAP_FORMAT];
     if (typeof loadMap !== 'function' || typeof listMaps !== 'function' || typeof validateMapData !== 'function') {
       throw new Error('src/world/data/index.js must export loadMap, listMaps and validateMapData');
@@ -238,17 +242,47 @@ export async function checkMaps({ log = console.log, error = console.error, quie
   if (maps.length) pass('map folder wiring (id / format / parts files / registry) checked');
 
   // -------------------------------------------------------- load + validate each map
+  //
+  // v2.1: `edits.json` is a USER overlay on top of the authored map. The authored-map
+  // contract below (layout arrays / bounds / shore / spawns / warnings / collision health)
+  // is validated on the PRISTINE normalisation (`includeEdits:false`) so a saved edit that
+  // legitimately moves an object far away can never make the authored map "invalid".
+  // The shipped overlay is still validated (shape + categories + lifted plan) and must
+  // LOAD without throwing; that is the game-path guarantee.
   for (const id of registered) {
     const source = MAP_SOURCES[id];
+    const label = `map "${id}"`;
     let data;
     try {
-      data = loadMap(id);
+      data = loadMap(id, { includeEdits: false });
     } catch (cause) {
-      fail(`loadMap("${id}") threw: ${cause && cause.message ? cause.message : cause}`);
+      fail(`loadMap("${id}", includeEdits:false) threw: ${cause && cause.message ? cause.message : cause}`);
       continue;
     }
-    const label = `map "${id}"`;
     const mapErrorsStart = problems.length;
+
+    // ---------------------------------------------- shipped overlay (game load path)
+    try {
+      const shipped = loadMap(id);
+      const overlayErrors = typeof validateMapEdits === 'function'
+        ? validateMapEdits(shipped).errors
+        : validateMapData(shipped).errors;
+      for (const message of overlayErrors.slice(0, 12)) fail(`${label}: shipped overlay invalid: ${message}`);
+      if (!Array.isArray(shipped.collisionBoxes) || shipped.collisionBoxes.length === 0) {
+        fail(`${label}: shipped overlay load produced no collision boxes`);
+      } else {
+        const broken = shipped.collisionBoxes.filter((box) => (
+          !['minX', 'maxX', 'minZ', 'maxZ', 'minY', 'maxY'].every((key) => isFiniteNumber(box?.[key]))
+          || !(box.maxX > box.minX && box.maxZ > box.minZ && box.maxY > box.minY)
+        ));
+        if (broken.length) fail(`${label}: shipped overlay load produced ${broken.length} broken collision box(es)`);
+      }
+      const editCount = (shipped.edits?.edits?.length ?? 0) + (shipped.edits?.extras?.length ?? 0);
+      const liftedCount = Array.isArray(shipped.lifted) ? shipped.lifted.length : 0;
+      pass(`${label}: shipped overlay loads (${editCount} edit(s)/extra(s), ${liftedCount} lifted, ${shipped.collisionBoxes.length} boxes)`);
+    } catch (cause) {
+      fail(`loadMap("${id}") with the shipped overlay threw: ${cause && cause.message ? cause.message : cause}`);
+    }
 
     if (data.id !== id) fail(`${label}: loadMap returned id ${JSON.stringify(data.id)}`);
     if (!knownFormats.includes(data.format)) fail(`${label}: normalised format ${JSON.stringify(data.format)} is not known`);
@@ -256,7 +290,7 @@ export async function checkMaps({ log = console.log, error = console.error, quie
 
     const validation = validateMapData(data);
     if (!validation.ok) {
-      for (const message of validation.errors.slice(0, 12)) fail(`${label}: validateMapData: ${message}`);
+      for (const message of validation.errors.slice(0, 12)) fail(`${label}: validateMapData(pristine): ${message}`);
     }
 
     // warnings are a hard contract: a shipped map must not resolve with warnings

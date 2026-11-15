@@ -9,7 +9,7 @@ JSON 部件（terrain / environment / architecture / props / dressing / spawns /
 - 加载与校验：`src/world/data/index.js`（`loadMap(id)`、`listMaps()`、`validateMapData()`）
 - 格式适配器：`src/world/data/formats/v1.js`（`sandstrike/map@1`）
 - 碰撞/出生点/警告推导：`src/world/data/collision.js`
-- 可编辑对象注册表（地图编辑器 v2）：`src/world/data/editable.js`（类别/能力/`applyLayoutEdits`）
+- 可编辑对象注册表（地图编辑器 v2 / v2.1）：`src/world/data/editable.js`（类别/能力/覆盖层应用 + Y 抬升计划）
 
 现有地图：
 
@@ -312,15 +312,17 @@ src/config/maps/
 但**不改写**原始 `props.json` / `architecture.json`：所有修改只存进这个覆盖层，游戏/地图查看器加载时叠加到
 layout 上。**只有 dev tools 的地图编辑器会写这个文件**（`PUT /api/editor/maps/:id/edits`）。
 
+v2.1 增量：`edits[]` / `extras[]` 条目可选 **`y` 高度**（视觉抬升，碰撞/出生点仍留原地面 XZ，见下）。
+
 ```json
 {
   "version": 1,
   "edits": [
-    { "target": "props.crates:3", "x": 1.2, "z": 3.4, "ry": 0.5, "s": 1.0 },
+    { "target": "props.crates:3", "x": 1.2, "y": 2.5, "z": 3.4, "ry": 0.5, "s": 1.0 },
     { "target": "props.looseCrates:7", "removed": true }
   ],
   "extras": [
-    { "target": "props.crates", "from": 3, "x": 5.0, "z": 8.0, "ry": 0.0, "s": 1.0 }
+    { "target": "props.crates", "from": 3, "x": 5.0, "y": 1.2, "z": 8.0, "ry": 0.0, "s": 1.0 }
   ]
 }
 ```
@@ -339,6 +341,7 @@ layout 上。**只有 dev tools 的地图编辑器会写这个文件**（`PUT /a
 | --- | --- | --- |
 | `target` | string | `<categoryId>:<index>`，index 基于**原始 layout 顺序**（应用任何覆盖之前） |
 | `x` / `z` | number | 世界坐标（米），范围 [-500, 500]；所有类别可改 |
+| `y` | number | **视觉抬升**高度（米，相对原地面摆放），范围 [-20, 200]；仅 `supports.height` 的数组类别（hero 不支持），不能与 `removed:true` 同用 |
 | `ry` | number | 绕 Y 轴旋转（弧度）；仅 `supports.yaw` 的类别（油桶/卡车存为 `yaw`） |
 | `s` | number | 均匀缩放；仅 `supports.scale` 的类别，范围 0.05–10 |
 | `removed` | boolean | `true` = 从布局删除该实例；仅 `supports.remove` 的类别 |
@@ -350,38 +353,50 @@ layout 上。**只有 dev tools 的地图编辑器会写这个文件**（`PUT /a
 | `target` | string | 裸类别 id（不能带 `:index`），且该类别 `supports.duplicate` |
 | `from` | number | 复制源的原始索引（`0 <= from <` 该类别原始数量），复制的是**编辑前**快照 |
 | `x` / `z` | number | 新实例坐标（必填），范围 [-500, 500] |
+| `y` | number | 可选抬升高度（范围 [-20, 200]，仅 `supports.height` 的类别） |
 | `ry` / `s` | number | 可选变换覆盖（同样受类别能力限制） |
 
 - **类别注册表**：`src/world/data/editable.js` 的 `EDITABLE_CATEGORIES` 是唯一来源，共 48 行
   （v1 22 + v2 26；`hero.campfire` 在两个格式各有一行），每行含
   `id / label / format / part / sourcePath / dataPath / shape / builder / supports`。能力默认
-  `yaw/scale=false`、`remove/duplicate=true`；hero 类别例外（`remove/duplicate=false`，仅移动），
-  tuple 类别保留默认的删除/复制。
+  `yaw/scale=false`、`remove/duplicate=true`、`height=true`（数组类别可写 `y`）；hero 类别例外
+  （`remove/duplicate=false`、`height=false`，仅移动），tuple 类别保留默认的删除/复制/高度。
 
 | 类别族（format） | 示例 id | 支持 |
 | --- | --- | --- |
-| v1 props | `props.crates` / `props.looseCrates` / `props.palms` | move + yaw + scale + remove + dup |
-| v1 props | `props.barrels` | move + yaw + remove + dup |
-| v1 props（tuple） | `props.sandbagRuns` / `props.lampPosts` / `props.tireStacks` / `props.sackPiles` | move + remove + dup（无 yaw/scale） |
-| v1 architecture | `architecture.buildings` / `blocks` / `lowWalls` / `siteArches` | move + remove + dup |
-| v1 architecture | `architecture.stalls` | move + yaw + remove + dup |
-| v1 hero | `hero.well/truck/campfire/windmill/radar/aLongShade/aPlatform/bWreck` + `hero.flagpoles` | move only（truck 另支持 yaw；不可删/复制） |
-| v2 island | `island.flora.*`（5）/ `island.village.*`（6）/ `island.ruins.*`（5）/ `island.shore.*`（5） | move + yaw + scale + remove + dup |
-| v2 reuse | `reuse.crates` | move + yaw + scale + remove + dup |
-| v2 reuse | `reuse.barrels` / `reuse.lowWalls` / `reuse.stalls` | move + yaw + remove + dup |
-| v2 hero | `hero.campfire` | move only（不可删/复制） |
+| v1 props | `props.crates` / `props.looseCrates` / `props.palms` | move + yaw + scale + remove + dup + height |
+| v1 props | `props.barrels` | move + yaw + remove + dup + height |
+| v1 props（tuple） | `props.sandbagRuns` / `props.lampPosts` / `props.tireStacks` / `props.sackPiles` | move + remove + dup + height（无 yaw/scale） |
+| v1 architecture | `architecture.buildings` / `blocks` / `lowWalls` / `siteArches` | move + remove + dup + height |
+| v1 architecture | `architecture.stalls` | move + yaw + remove + dup + height |
+| v1 hero | `hero.well/truck/campfire/windmill/radar/aLongShade/aPlatform/bWreck` + `hero.flagpoles` | move only（truck 另支持 yaw；不可删/复制、不支持 height） |
+| v2 island | `island.flora.*`（5）/ `island.village.*`（6）/ `island.ruins.*`（5）/ `island.shore.*`（5） | move + yaw + scale + remove + dup + height |
+| v2 reuse | `reuse.crates` | move + yaw + scale + remove + dup + height |
+| v2 reuse | `reuse.barrels` / `reuse.lowWalls` / `reuse.stalls` | move + yaw + remove + dup + height |
+| v2 hero | `hero.campfire` | move only（不可删/复制、不支持 height） |
 
-- **校验**：`validateEditsShape()` 校验结构（target 语法、数值有限、字段集合），`src/world/data/index.js`
-  再按地图 `format` 校验 target 的类别存在；编辑 server 写盘前还会拿**原始地图数据**校验：类别存在、
-  index 在原始数量内、每类能力（不支持 `ry`/`s`/`removed`/`duplicate` 的类别会被拒绝）、同一 target 不可重复、
-  `x/z ∈ [-500,500]`、`s ∈ [0.05,10]`、`edits ≤ 5000`、`extras ≤ 500`、`extras.target` 必须是可复制类别。
+> `height` 即 v2.1 的 Y：数组类别共 v1 13 个 / v2 25 个；hero 全部不支持。
+
+- **校验**：`validateEditsShape()` 校验结构（target 语法、数值有限、字段集合、`y` 范围/能力、`removed+y` 冲突），
+  `src/world/data/index.js` 再按地图 `format` 校验 target 的类别存在；编辑 server 写盘前还会拿**原始地图数据**校验：
+  类别存在、index 在原始数量内、每类能力（不支持 `ry`/`s`/`removed`/`height`/`duplicate` 的类别会被拒绝）、
+  同一 target 不可重复、`x/z ∈ [-500,500]`、`y ∈ [-20,200]`、`s ∈ [0.05,10]`、`y` 不能与 `removed:true` 同用、
+  `edits ≤ 5000`、`extras ≤ 500`、`extras.target` 必须是可复制类别。
 - **运行时应用**：map@1（`v1.js`）/ map@2（`v2.js`）适配器在 layout 构造完成后调用
-  `applyLayoutEdits(layout, edits, format)`，且发生在**碰撞盒与出生点推导之前**——移动/删除/复制的对象会带着
-  碰撞盒一起变化（map@2 的 `islandCollisionBoxes()` 用的就是编辑后的 `x/z/ry/s`）。游戏/地图查看器始终加载
-  静态 import 的 `edits.json`；`loadMap(id, { includeEdits: false })` 可加载**未应用覆盖层**的原始 layout（编辑器用）。
+  `applyLayoutEdits(layout, edits, format)`（v2.1 返回 `{ layout, lifted }`），XZ/ry/s 覆盖发生在**碰撞盒与出生点推导之前**，
+  所以移动/删除/复制的对象会带着碰撞盒一起变化（map@2 的 `islandCollisionBoxes()` 用的就是编辑后的 `x/z/ry/s`）。
+  `y` 只是**视觉抬升**：`applyLayoutEdits()` 把 `{categoryId, entry, y}` 收集进 `lifted`（不写进 layout），适配器
+  推导完碰撞/出生点后再用 `detachLiftedLayoutObjects()` 把这些条目从 layout 摘出、放入 `data.lifted`；运行时
+  `src/world/lifted.js` 用单实例构建器把它们重建为独立 Group 并 `position.y = y`（`world.liftedCount / liftedGroups`），
+  碰撞盒/敌人出生点仍留在原地面 XZ —— **不会出现悬空碰撞**。游戏/地图查看器始终加载静态 import 的 `edits.json`；
+  `loadMap(id, { includeEdits: false })` 可加载**未应用覆盖层**的原始 layout（编辑器用）。
   运行时遇到未知类别/越界索引会跳过而不是崩溃（写盘校验在 server 端，脏文件不会拖垮整张地图）。
-- **写盘格式**：编辑 server 原子写本文件，固定 2 空格缩进、`edits` 字段顺序 `target,x,z,ry,s,removed`、
-  `extras` 顺序 `target,from,x,z,ry,s`、结尾换行。缺失文件等价于空覆盖层；损坏文件会报 500（不会被当成空文件覆盖）。
+- **加载校验（v2.1）**：覆盖层是用户数据，`loadMap(id)` 不再用"编辑后"的 layout 校验 base 契约——它先把
+  `edits` 剥掉 normalise 出 **pristine** 数据走 `validateMapData()`（数组/边界/出生点健康检查），覆盖层文档单独走
+  `validateEditsForFormat()`（结构 / `y` / 每格式类别），归一化结果再走 `validateMapEdits()`（`data.edits` +
+  `data.lifted`）。因此用户保存的覆盖层可以合法地把对象移到地图边界之外，不会让整张地图判为 invalid。
+- **写盘格式**：编辑 server 原子写本文件，固定 2 空格缩进、`edits` 字段顺序 `target,x,y,z,ry,s,removed`、
+  `extras` 顺序 `target,from,x,y,z,ry,s`、结尾换行。缺失文件等价于空覆盖层；损坏文件会报 500（不会被当成空文件覆盖）。
 - **不要手改索引**：`target` 的 index 绑定原始 JSON 数组顺序，手工增删 `props.json` / `architecture.json` 条目会让
   旧索引漂移（server 会校验失败、游戏会忽略无效 target）。要真正删除原始数据请直接改原 JSON，而不是只写 `removed`。
 - **只读**：地形/天空/贴花；v1 纯程序化结构（边界墙环、中门、B 隧道、柱廊+纪念碑、管线、watchtower、
@@ -403,7 +418,7 @@ layout 上。**只有 dev tools 的地图编辑器会写这个文件**（`PUT /a
 | `dressing.json` | 氛围覆盖（pollen/mist/birds 数量）；map@2 不建前哨贴花/横幅 |
 | `spawns.json` | `playerSpawn` + `enemies: [{x,z,label}]` + `landmarks` + `resolve`（同 map@1 参数） |
 | `placements.json` | 与 map@1 同构：`{version, placements:[{model,x,y,z,ry,s}]}`，由地图编辑器维护，visual-only |
-| `edits.json` | 与 map@1 同构的原有对象覆盖层（`{version, edits, extras}`）；在 `islandCollisionBoxes()` 之前应用 |
+| `edits.json` | 与 map@1 同构的原有对象覆盖层（`{version, edits, extras}`，条目可带 v2.1 `y` 抬升）；在 `islandCollisionBoxes()` 之前应用 XZ/ry/s，`y` 在碰撞派生后才摘出 |
 
 关键约定（与 map@1 最大区别）：
 
@@ -412,7 +427,8 @@ layout 上。**只有 dev tools 的地图编辑器会写这个文件**（`PUT /a
   并自动叠加 `terrain.boundary` 的环礁岩脊碰撞环（含码头缺口）。改摆放 = 碰撞自动跟着变，不会出现"碰撞和视觉不一致"。
 - **编辑器覆盖层**：`edits.json` 在 layout 构造后、`islandCollisionBoxes()` 之前应用，footprint 使用编辑后的
   `x/z/ry/s` —— 移动/缩放/删除岛屿房屋、树木、岸礁时，碰撞盒随之变化；reuse 道具的 campfire 单例也回填给
-  footprint pass。
+  footprint pass。v2.1 的 `y` 不影响 footprint：碰撞仍按原地面 XZ 派生，推导完成后这些对象才被摘出、由
+  `src/world/lifted.js` 抬高为独立 Group。
 - **ry 保真（v2 修复）**：`stall` / `low-wall` 构建器现在遵循 layout 的 `ry`（island-01 的摊位/矮墙视觉与
   footprint 碰撞一致）；reuse 的 campfire 单例现在会实际构建（此前 island 地图只写了数据、不建模型）。
 - 放置元素统一 `{x, z, ry, s}`；`layout.island.<数组名>` 是最终运行时结构，25 个岛图模型各自
@@ -489,7 +505,8 @@ layout: { walls, boundary, towers, buildings, blocks, lowWalls, pillars, tunnelP
           arches, tunnelArches, crates, barrels, sandbagRuns, palms, lampPosts,
           gatePiers, stalls, hero, siteArches, looseCrates, tireStacks, sackPiles },
 placements: [{model,x,y,z,ry,s}],                            // 地图编辑器布置（visual-only，纯数据）
-edits: { edits: [{target,x,z,ry,s,removed}], extras: [...] }, // 地图编辑器 v2 覆盖层（已应用到 layout）
+edits: { edits: [{target,x,y,z,ry,s,removed}], extras: [...] }, // 地图编辑器 v2/v2.1 覆盖层（已应用到 layout）
+lifted: [{categoryId, entry, y}],                            // v2.1 视觉抬升计划（碰撞/出生点仍按原 XZ 派生）
 terrain, environment, dressing                                // 构建器直接消费
 ```
 
@@ -508,9 +525,9 @@ terrain, environment, dressing                                // 构建器直接
 - 运行期：`loadMap()` 会做 manifest / format / 纯数据 / `validateMapData()` 校验，失败即抛错。
 - 一键校验所有已注册地图：`npm run check:maps`（等价于 `node scripts/world-check.mjs`，`REQUIRED_PARTS` 含
   `placements` / `edits`），完整静态检查入口是 `node scripts/check.mjs`。
-- 编辑 server 的独立验证：`npm run qa:editor-api`（纯 Node，119 项检查：placements + edits 路由 / 校验 /
-  原子写 / 路径穿越 / 沙箱）；浏览器端编辑器冒烟在 `npm run qa:devtools`（放置物 + 原有对象的 SAVE/回读，
-  写到 `.scratch/` 沙箱，不动真实地图 JSON）。
+- 编辑 server 的独立验证：`npm run qa:editor-api`（纯 Node，136 项检查：placements + edits（含 `y`）路由 / 校验 /
+  原子写 / 路径穿越 / 沙箱）；浏览器端编辑器冒烟在 `npm run qa:devtools`（放置物 + 原有对象的 SAVE/回读、Y 抬升、
+  Ctrl+D，写到 `.scratch/` 沙箱，不动真实地图 JSON）。
 - 视觉 / 数据 before-after：`node scripts/world-verify.mjs --tag=after` 再
   `node scripts/world-verify.mjs --compare=before,after`（固定相机截图 + 世界数据逐元素比较，输出在
   `.scratch/maps-refactor/verify/`，该目录 gitignored）。
@@ -534,7 +551,7 @@ terrain, environment, dressing                                // 构建器直接
   只管理这个文件，不改 `props.json` / `architecture.json` 里的 authored 布置。roadmap 见
   `dev_tools/MAP_EDITOR_SPEC.md §7`。
 - 地图编辑器 v2 的覆盖层（`edits.json`）在 layout 构造后、碰撞/出生点推导前应用，因此碰撞盒跟随对象变化，
-  但**不重建 navmesh**；只读类别（地形/天空/贴花、v1 纯程序化结构、岛屿地面散件）不可编辑；无撤销/多选。
-  编辑器只写 `placements.json` / `edits.json` 两个文件，原始 props/architecture JSON 保持不变。详见
-  `dev_tools/MAP_EDITOR_V2_SPEC.md`。
+  但**不重建 navmesh**；v2.1 的 `y` 只是视觉抬升（碰撞盒/出生点仍在原地面 XZ，不会悬空）；只读类别（地形/天空/
+  贴花、v1 纯程序化结构、岛屿地面散件）不可编辑；无撤销/多选。编辑器只写 `placements.json` / `edits.json` 两个文件，
+  原始 props/architecture JSON 保持不变。详见 `dev_tools/MAP_EDITOR_V2_SPEC.md` 与 `dev_tools/MAP_EDITOR_V2_1_SPEC.md`。
 

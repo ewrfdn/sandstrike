@@ -192,7 +192,7 @@ src/
         dressing.json         # 站点级贴花 / 海报 / 灯笼 / 点光 / 横幅清单
         spawns.json           # 敌人生成候选点 / 地标 / 出生点解析参数
         placements.json       # 地图编辑器布置（visual-only，不带碰撞；由 dev tools 写回）
-        edits.json            # 地图编辑器覆盖层：原有对象移动/旋转/缩放/删除/复制（原 JSON 不改）
+        edits.json            # 地图编辑器覆盖层：原有对象移动/旋转/缩放/删除/复制/可选 Y 抬升（原 JSON 不改）
       test-range/             # 地图 2：TRAINING RANGE（44×44m 训练靶场，格式示例/模板）
       island-01/              # 地图 3：ATOLL 09（碧潮环礁，format sandstrike/map@2）
         map.json              # 清单：format / id / name / bounds(±70) / playerSpawn / parts
@@ -203,24 +203,25 @@ src/
         dressing.json         # 氛围覆盖（pollen/mist/birds 数量）
         spawns.json           # 玩家出生 / 22 个敌人候选 / 9 个地标 / 解析参数
         placements.json       # 地图编辑器布置（visual-only，不带碰撞；由 dev tools 写回）
-        edits.json            # 地图编辑器覆盖层：原有对象移动/旋转/缩放/删除/复制（原 JSON 不改）
+        edits.json            # 地图编辑器覆盖层：原有对象移动/旋转/缩放/删除/复制/可选 Y 抬升（原 JSON 不改）
   world/                      # 世界构建代码（布局/地形/环境数值来自 JSON）
     index.js                  # createWorld()：加载地图 → 按 style 走前哨或海岛构建链
     placements.js             # 地图编辑器放置物：buildPlacements / buildPlacementGroup（视觉，无碰撞）
+    lifted.js                 # v2.1 被抬升（edits y）的原对象：单实例重建为独立 Group（视觉抬升，碰撞留原地）
     island-terrain.js         # 海岛地面：草地/沙滩/海底/环礁岩脊（视觉与碰撞同源）
     island-water.js           # 海面 shader + 岸边白浪
     island-ambience.js        # 花粉浮尘 / 低空薄雾 / 海鸟
     island-props.js           # 25 个岛图模型 + 复用道具的静态装配
     island-shape.js           # 岛形数学（环礁边界分段 / 碰撞环），纯数据、无 three
     data/                     # 数据层：格式分派（map@1/map@2）、校验、碰撞推导、出生点解析
-      editable.js             # 地图编辑器 v2 可编辑对象注册表（22×v1 / 26×v2 类别）+ 覆盖层应用
+      editable.js             # 地图编辑器可编辑对象注册表（22×v1 / 26×v2 类别）+ 覆盖层/抬升计划
     terrain.js / architecture.js / props.js / dressing.js / ambience.js / update.js / ...
 ```
 
 - **换地图**：`?map=<id>`，例如 <http://127.0.0.1:8080/?map=outpost-07>、<http://127.0.0.1:8080/?map=island-01>；未知 id 会 `console.warn` 并回落到默认地图。默认地图是 `outpost-07`（`src/config/maps/index.js` 的 `DEFAULT_MAP_ID`）。**直接进某个关卡**用 `?stage=<id>`（自动切到该关卡的地图），例如 <http://127.0.0.1:8080/?dev=1&stage=island-01>。
 - **加一张地图**：复制 `src/config/maps/outpost-07/` 为 `<new-id>/` → 改 `map.json`（`id` 必须等于文件夹名）和各 JSON 部件 → 在 `src/config/maps/index.js` 里静态 import 并在 `MAP_SOURCES` 注册一行。字段含义、派生规则（如木箱/油桶碰撞尺寸）与格式约定见 **`src/config/maps/README.md`**。
 - **编辑器布置**：每张图的 `placements.json`（`{ version:1, placements:[{model,x,y,z,ry,s}] }`）由 dev tools 的**地图编辑器**可视化摆放并写回（见 **DEV TOOLS**）；游戏 / 地图查看器读取后由 `src/world/placements.js` 实例化。放置物只有视觉、不带碰撞。
-- **编辑器覆盖层**：`edits.json`（`{ version:1, edits:[...], extras:[...] }`）由地图编辑器 v2 写回，记录对地图**原有** props/architecture 对象的移动/旋转/缩放/删除/复制；数据层在 layout 构造后、碰撞盒与出生点推导前应用，所以碰撞随对象移动，原始 `props.json` / `architecture.json` 不改。可编辑类别注册在 `src/world/data/editable.js`（v1 22 / v2 26 类），地形/天空/贴花与 v1 纯程序化结构等保持只读。
+- **编辑器覆盖层**：`edits.json`（`{ version:1, edits:[...], extras:[...] }`）由地图编辑器 v2.1 写回，记录对地图**原有** props/architecture 对象的移动/旋转/缩放/删除/复制/可选 Y 高度；数据层在 layout 构造后、碰撞盒与出生点推导前应用 XZ/ry/s 覆盖，所以碰撞随对象移动；`y` 是**纯视觉抬升**——推导完碰撞/出生点后再把对象摘出 layout，由 `src/world/lifted.js` 重建为抬高的独立 Group，碰撞盒与敌人出生点仍留在原地面 XZ（不会悬空）。原始 `props.json` / `architecture.json` 不改。可编辑类别注册在 `src/world/data/editable.js`（v1 22 / v2 26 类；高度仅数组类别，hero 不支持），地形/天空/贴花与 v1 纯程序化结构等保持只读。
 - **格式与扩展**：`sandstrike/map@1`（沙漠前哨，`src/world/data/formats/v1.js`）与 `sandstrike/map@2`（热带海岛，`src/world/data/formats/v2.js`）。数据层按 `format` 分派适配器；map@2 的岛屿地图只写"摆放"，碰撞盒按 `ISLAND_MAP_SPEC.md §3` 的 footprint 表自动派生（含结构/复用掩体/**实体植被树干**碰撞与 r=52 的环礁岩脊边界环）。新增格式只需加一个适配器 + 在 `ADAPTERS` 注册。
 - **校验**：
   - `node scripts/world-verify.mjs --tag=<name>` 抓取世界数据 + 固定相机截图（`?dev=1`、raw render），`--compare=<a>,<b>` 对两份抓取做数据逐元素比较与截图像素差比较；输出在 `.scratch/maps-refactor/verify/<tag>/`（gitignored）。
@@ -331,8 +332,8 @@ node scripts/gamepad-probe.mjs     # 手柄黑盒验证（注入虚拟手柄：�
 node scripts/gpu-band-check.mjs    # 真实 GPU 上的黑块回归（需硬件加速）
 node scripts/world-verify.mjs      # 世界数据 + 固定相机截图；--compare=a,b 做像素/数据等价对比
 node scripts/verify-standalone.mjs # 单文件 HTML 验证（默认 dist/sandstrike.html，file:// 直接打开）
-npm run qa:devtools               # dev tools 冒烟（自动启动 Vite；两个 viewer + 编辑器：放置物 + 原有对象 SAVE/回读，写 .scratch 沙箱）
-npm run qa:editor-api             # 编辑 server API（Node，119 项）：placements + edits 路由 / 校验 / 原子写 / 路径穿越
+npm run qa:devtools               # dev tools 冒烟（自动启动 Vite；两个 viewer + 编辑器：放置物 + 原有对象 SAVE/回读、Y 抬升、Ctrl+D，写 .scratch 沙箱）
+npm run qa:editor-api             # 编辑 server API（Node，136 项）：placements + edits（含 y）路由 / 校验 / 原子写 / 路径穿越
 $env:GPU='1'; node .scratch/audio/audio-check.mjs  # 环境音床对比（岛图 vs 沙漠：频谱/事件计数/热切换）
 ```
 
@@ -386,6 +387,7 @@ QA 会自动完成：真实点击 **NEW GAME** → 4 档难度面板选 STANDARD
 dev_tools/
   MAP_EDITOR_SPEC.md      # 地图编辑器 v1（布置模型）设计与契约
   MAP_EDITOR_V2_SPEC.md   # 地图编辑器 v2（原有对象 / edits.json 覆盖层）设计与契约
+  MAP_EDITOR_V2_1_SPEC.md # 地图编辑器 v2.1（Y 高度视觉抬升 / Ctrl+D / 包围盒抓取）设计与契约
   ui/                     # Vite + React 应用：MODEL VIEWER / MAP VIEWER / MAP EDITOR
   server/                 # 本地编辑 server（/api/editor）：写 placements.json + edits.json
 ```
@@ -395,7 +397,7 @@ npm run dev:tools      # 启动查看器 + 编辑 API → http://127.0.0.1:5199/
 npm run build:tools    # 静态产物 → dev_tools/ui/dist/（gitignored）
 npm run preview:tools  # 本地预览 build:tools 的产物
 npm run qa:devtools    # Playwright 冒烟（自动起 Vite；覆盖两个 viewer + 地图编辑器，SAVE 写入 .scratch/ 沙箱）
-npm run qa:editor-api  # 纯 Node：编辑 server 的路由 / 校验 / 原子写 / 路径穿越
+npm run qa:editor-api  # 纯 Node：编辑 server 的路由 / 校验 / 原子写 / 路径穿越（136 项，含 y）
 npm run editor:server  # 单独启动编辑 server（:5280；平时不需要，Vite 已同源挂载 /api/editor）
 ```
 
@@ -403,11 +405,11 @@ URL 参数：`?tab=models|map` 选查看器标签页、`?tab=editor&map=<id>` �
 
 - **MODEL VIEWER**（默认，`http://127.0.0.1:5199/`）：替代旧的 `models.html?dev` / `stage.html`。左侧按组列出全部模型（杂物 / 主道具 / 植被 / 草村 / 遗迹 / 海岸 / 掉落物 / 建筑 / 布料灯具 / 机器人 / 武器），支持搜索、`1-5` 切视角、`P` 切姿态与自由旋转；`?tab=models&m=<id>` 直达单个模型，加 `&view=front&pose=held` 可固定视角 / 姿态。单模型舞台 API `window.__stage` 保留，自动化脚本走 `?automation=1`。
 - **MAP VIEWER**（`?tab=map`）：用 `src/config/maps/` 的真实地图数据经 `createWorld()` 渲染，可切换地图；自由飞行相机 **WASD** 移动、拖拽鼠标 / 指针环视、**Q/E** 升降、**Shift** 加速、**R** 回到出生点、滚轮调速，状态栏实时显示坐标 / 朝向 / FPS / draw calls / 三角面数。`?tab=map&map=<id>` 指定初始地图；地图就绪后点侧边栏 **EDIT LAYOUT / 编辑布置** 进入地图编辑器。
-- **MAP EDITOR（v2：放置物 + 原有对象）**（`?tab=editor&map=<id>`）：用真实地图可视化布置模型、编辑地图原有对象。左栏 = 可放置模型库（搜索 / 分组；点击放到相机注视的地面点，或直接**拖拽进场景落点**）+ `PLACED` 已放置列表 + **ORIGINAL OBJECTS** 摘要（TOTAL / EDITED / REMOVED / EXTRAS 计数，已改对象可点击选中 / 重置）；中栏 = 真实地图 + 自由摄像机（默认及 `R` 复位 = **45° 俯视总览**），左键点选放置物**或原有模型**、按住拖动改位置、空白处拖动转视角；右栏 = 放置物属性（X/Y/Z、YAW、SCALE、GROUND SNAP、DUPLICATE、DELETE）或**原有对象检查器**（ORIGINAL 标签 + 类别/原始索引；X/Z 所有类别可改，YAW / SCALE 仅类别支持时启用，DELETE 除 hero 外可用，DUPLICATE 仅数组类别，RESET THIS OBJECT 撤销单个对象覆盖）。快捷键：`Delete` 删除、`[` / `]` 旋转 15°、`G` 放置物落地、`Esc` 取消选中、`Ctrl+S` 保存。自动化：`?automation=1&tab=editor` 只渲染画布并暴露 `window.__mapEditor`（`state().authored`、`getAuthored()`、`selectAuthored / updateAuthored / removeAuthored / duplicateAuthored / resetAuthored`）。
-- **保存语义（内存优先）**：编辑只在浏览器内存中进行；`SAVE` 才通过本地编辑 server 写回——放置物 → `src/config/maps/<id>/placements.json`，原有对象覆盖 → `src/config/maps/<id>/edits.json`（各自原子写，只写有改动的文件，SAVE toast 显示实际写入的文件与数量）；`REVERT` 丢弃未保存修改并从 server 重读，带未保存修改离开会提示。运行时：`placements.json` 由 `src/world/placements.js` 实例化；`edits.json` 由数据层适配器在 layout 构造后、碰撞/出生点推导前应用（移动/删除/复制对象的碰撞盒自动跟随），编辑器则以 `includeEdits:false` 加载原始 layout 再叠加内存编辑。**原始 `props.json` / `architecture.json` 永不被编辑器改写**；放置物仍无碰撞；`edits` 是布局/碰撞覆盖层，不重建 navmesh。
-- **只读 / 限制**：地形、天空、贴花不可编辑；v1 前哨的边界墙、中门、B 隧道、柱廊+纪念碑、管线、watchtower、散置木料等纯程序化结构不可单独编辑；岛屿地面草/蕨/藤/灌木为烘焙背景；hero 类别仅移动（truck 可旋转），tuple 类别不支持旋转/缩放；无撤销/多选。完整列表见 `dev_tools/MAP_EDITOR_V2_SPEC.md §8`。
-- **编辑 server**：`dev_tools/server/index.mjs` 提供 `GET /api/editor/health`、`GET /api/editor/maps`、`GET|PUT /api/editor/maps/:id/placements`、`GET|PUT /api/editor/maps/:id/edits`；`edits` PUT 会拿**原始地图数据**校验 target / 类别 / 索引 / 能力（不支持旋转的类别传 `ry` 会被拒），由 Vite 插件同源挂载到 5199（无 CORS）；默认只监听 `127.0.0.1`，map id 白名单 + 路径穿越防护，`MAP_EDITOR_MAPS_ROOT` 可把写盘根指向沙箱（QA 用）。
-- 目录与用法见 **`dev_tools/README.md`**；编辑器设计与数据契约见 **`dev_tools/MAP_EDITOR_SPEC.md`**、**`dev_tools/MAP_EDITOR_V2_SPEC.md`** 与 **`src/config/maps/README.md`**。
+- **MAP EDITOR（v2.1：放置物 + 原有对象 + Y 高度）**（`?tab=editor&map=<id>`）：用真实地图可视化布置模型、编辑地图原有对象。左栏 = 可放置模型库（搜索 / 分组；点击放到相机注视的地面点，或直接**拖拽进场景落点**）+ `PLACED` 已放置列表 + **ORIGINAL OBJECTS** 摘要（TOTAL / EDITED / REMOVED / EXTRAS 计数，已改对象可点击选中 / 重置；抬升过的对象行显示 y）；中栏 = 真实地图 + 自由摄像机（默认及 `R` 复位 = **45° 俯视总览**），左键点选放置物**或原有模型**（稀疏/无碰撞体的对象如长棚/平台/树冠/旗帜用 `Box3` 包围盒拾取兜底，包围盒内即可点选拖动）、按住拖动改位置、空白处拖动转视角；右栏 = 放置物属性（X/Y/Z、YAW、SCALE、GROUND SNAP、DUPLICATE、DELETE）或**原有对象检查器**（ORIGINAL 标签 + 类别/原始索引；X/Y/Z 网格，Y 仅 `<category>.supports.height` 的数组类别可调、hero 禁用并提示，X/Y/Z 下方注明「Y = 视觉抬升（碰撞仍在原地）」；YAW / SCALE 仅类别支持时启用，DELETE 除 hero 外可用，DUPLICATE 仅数组类别，RESET THIS OBJECT 撤销单个对象覆盖）。快捷键：`Delete` 删除、`[` / `]` 旋转 15°、`G` 放置物落地、`Ctrl+D` 快速复制当前选中的放置物或原有对象到旁边（保留 y/ry/s 并自动选中副本）、`Esc` 取消选中、`Ctrl+S` 保存。自动化：`?automation=1&tab=editor` 只渲染画布并暴露 `window.__mapEditor`（`state().authored`、`getAuthored()`、`selectAuthored / updateAuthored / removeAuthored / duplicateAuthored / resetAuthored`）。
+- **保存语义（内存优先）**：编辑只在浏览器内存中进行；`SAVE` 才通过本地编辑 server 写回——放置物 → `src/config/maps/<id>/placements.json`，原有对象覆盖 → `src/config/maps/<id>/edits.json`（各自原子写，只写有改动的文件，SAVE toast 显示实际写入的文件与数量）；`REVERT` 丢弃未保存修改并从 server 重读，带未保存修改离开会提示。运行时：`placements.json` 由 `src/world/placements.js` 实例化；`edits.json` 由数据层适配器在 layout 构造后、碰撞/出生点推导前应用 XZ/ry/s 覆盖（移动/删除/复制对象的碰撞盒自动跟随），`y` 抬升对象则在推导后被摘出、由 `src/world/lifted.js` 重建为独立 Group（`world.liftedCount / liftedGroups`；碰撞盒/出生点仍在原地面 XZ）。编辑器以 `includeEdits:false` 加载原始 layout 再叠加内存编辑。加载校验分两层：base layout 用**原始数据（pristine）**校验，覆盖层单独走 `validateEditsForFormat` / `validateMapEdits`（因此用户保存的覆盖层可把对象移到地图边界之外，不会让整张图加载失败）。**原始 `props.json` / `architecture.json` 永不被编辑器改写**；放置物仍无碰撞；`edits` 是布局/碰撞覆盖层，不重建 navmesh。
+- **只读 / 限制**：地形、天空、贴花不可编辑；v1 前哨的边界墙、中门、B 隧道、柱廊+纪念碑、管线、watchtower、散置木料等纯程序化结构不可单独编辑；岛屿地面草/蕨/藤/灌木为烘焙背景；hero 类别仅移动（truck 可旋转）、不支持高度，tuple 类别不支持旋转/缩放；Y 是视觉抬升（碰撞/出生点仍在原地面 XZ）；无撤销/多选。完整列表见 `dev_tools/MAP_EDITOR_V2_SPEC.md §8` 与 `dev_tools/MAP_EDITOR_V2_1_SPEC.md §5`。
+- **编辑 server**：`dev_tools/server/index.mjs` 提供 `GET /api/editor/health`、`GET /api/editor/maps`、`GET|PUT /api/editor/maps/:id/placements`、`GET|PUT /api/editor/maps/:id/edits`；`edits` PUT 会拿**原始地图数据**校验 target / 类别 / 索引 / 能力（不支持旋转的类别传 `ry` 会被拒；`y` 仅 `supports.height` 类别可用、范围 [-20, 200]、且不能与 `removed:true` 同用），由 Vite 插件同源挂载到 5199（无 CORS）；默认只监听 `127.0.0.1`，map id 白名单 + 路径穿越防护，`MAP_EDITOR_MAPS_ROOT` 可把写盘根指向沙箱（QA 用）。
+- 目录与用法见 **`dev_tools/README.md`**；编辑器设计与数据契约见 **`dev_tools/MAP_EDITOR_SPEC.md`**、**`dev_tools/MAP_EDITOR_V2_SPEC.md`**、**`dev_tools/MAP_EDITOR_V2_1_SPEC.md`** 与 **`src/config/maps/README.md`**。
 
 ## 开发
 

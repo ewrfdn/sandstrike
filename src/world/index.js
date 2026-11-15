@@ -40,6 +40,7 @@ import { updateWorld, disposeWorld } from './update.js';
 import { setFoliageWindScale } from './foliage-fx.js';
 import { loadMap, listMaps, DEFAULT_MAP_ID } from './data/index.js';
 import { buildPlacements } from './placements.js';
+import { buildLiftedGroups, disposeLiftedGroup } from './lifted.js';
 
 /** Format identifier of the map JSON parts consumed by the data layer. */
 export const MAP_FORMAT = 'sandstrike/map@1';
@@ -197,6 +198,9 @@ export async function createWorld(
     /** Editor placements (one THREE.Group per placements.json entry; visual-only in v1). */
     placementGroups: [],
     placementCount: 0,
+    /** v2.1 authored-object visual lifts (one raised THREE.Group per `data.lifted` entry). */
+    liftedGroups: [],
+    liftedCount: 0,
     disposed: false,
   };
 
@@ -281,6 +285,22 @@ export async function createWorld(
   report(0.93, 'FLUSHING GEOMETRY');
   const batchMeshes = ctx.batcher.flush(scene, ctx.materials, ctx.collideMeshes);
   for (const m of batchMeshes) objects.push(m);
+
+  // v2.1 authored-object visual lifts: `data.lifted` instances were detached from the
+  // batched layout after their grounded colliders were derived. Rebuild each one as its
+  // own raised group (default maps have an empty plan ⇒ no groups / draw calls at all).
+  // These groups are visual-only by design: their gameplay colliders already exist at the
+  // un-lifted XZ, so they are intentionally not added to the raycast/collide mesh list.
+  const liftedPlan = Array.isArray(ctx.data?.lifted) ? ctx.data.lifted : [];
+  if (liftedPlan.length) {
+    report(0.96, 'HOISTING LIFTED OBJECTS');
+    for (const group of buildLiftedGroups(ctx, liftedPlan)) {
+      scene.add(group);
+      ctx.liftedGroups.push(group);
+    }
+    ctx.liftedCount = ctx.liftedGroups.length;
+  }
+
   // world objects are exactly what this builder added to the scene
   ctx.worldObjects = scene.children.filter((child) => !childrenBefore.has(child));
   // Rebuild the raycast target list: exactly one entry per solid visual mesh. Skip
@@ -319,6 +339,10 @@ export async function createWorld(
     placementCount: ctx.placementCount,
     /** Per-placement groups in build order (editor / QA handles; visual-only in v1). */
     placementGroups: ctx.placementGroups,
+    /** v2.1: number of authored objects built as raised per-instance groups (0 by default). */
+    liftedCount: ctx.liftedCount,
+    /** v2.1: raised wrapper groups in `data.lifted` order (`userData.lifted` carries the plan). */
+    liftedGroups: ctx.liftedGroups,
     /** 'island' for tropical maps, 'outpost' for the desert / range maps (audio bed switch). */
     style: islandStyle ? 'island' : 'outpost',
     /**
@@ -335,6 +359,19 @@ export async function createWorld(
       updateWorld(ctx, dt ?? 0.016, time ?? performance.now() / 1000);
     },
     dispose() {
+      // v2.1 lifted groups are per-instance groups with instance-owned GPU buffers; free
+      // them explicitly (then the shared world teardown below disposes the rest).
+      if (Array.isArray(ctx.liftedGroups) && ctx.liftedGroups.length) {
+        for (const group of ctx.liftedGroups.slice()) {
+          try {
+            disposeLiftedGroup(group);
+          } catch (error) {
+            console.warn('[world] failed to dispose one lifted group', error);
+          }
+        }
+        ctx.liftedGroups.length = 0;
+        ctx.liftedCount = 0;
+      }
       disposeWorld(ctx);
     },
     /** Optional live quality switch (shadows only; materials stay intact). */

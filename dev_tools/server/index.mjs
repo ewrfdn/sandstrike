@@ -1,5 +1,5 @@
-﻿/**
- * SANDSTRIKE // dev tools 鈥?local map editor API.
+/**
+ * SANDSTRIKE // dev tools — local map editor API.
  *
  * The dev-tools UI (`dev_tools/ui/`, a Vite app) is a pure browser app: it can
  * read the game sources because they are served by Vite, but a browser cannot
@@ -14,8 +14,8 @@
  * same middleware can also run as a stand-alone loopback server
  * (`npm run editor:server`).
  *
- * Design rules (see `dev_tools/MAP_EDITOR_SPEC.md` 搂4 and
- * `dev_tools/MAP_EDITOR_V2_SPEC.md` 搂5):
+ * Design rules (see `dev_tools/MAP_EDITOR_SPEC.md` §4 and
+ * `dev_tools/MAP_EDITOR_V2_SPEC.md` §5):
  *   - Node built-ins only, no new dependencies.
  *   - Loopback only (127.0.0.1); never a public service.
  *   - `/api/editor/*` only; every other path is passed to the next middleware.
@@ -26,13 +26,15 @@
  *     temp file + rename in the destination directory (atomic on the same volume).
  *   - The serialised file is hand-written by `JSON.stringify(..., 2)` from objects
  *     whose keys were inserted in `model,x,y,z,ry,s` (placements) or
- *     `target,x,z,ry,s[,removed]` / `target,from,x,z,ry,s` (edits) order, plus a
+ *     `target,x,y,z,ry,s[,removed]` / `target,from,x,y,z,ry,s` (edits) order, plus a
  *     trailing "\n". This keeps the JSON files diff-friendly.
  *   - Only an explicit PUT writes. GET never creates the file.
  *   - `edits.json` targets are validated against the pristine map data: the map's
  *     `map.json` + declared parts are re-normalised with the real format adapter
  *     (`src/world/data/formats/v1.js|v2.js`) and enumerated with
- *     `src/world/data/editable.js` 鈥?the `edits` part itself is never applied here.
+ *     `src/world/data/editable.js` — the `edits` part itself is never applied here.
+ *   - v2.1 `y` (height lift) is accepted for capabilities with `supports.height`
+ *     (array categories; never `hero.*`) and cannot be combined with `removed:true`.
  *
  * Exports:
  *   createEditorApi({ mapsRoot })   -> connect-style middleware (req, res, next)
@@ -58,12 +60,12 @@ import * as v2Format from '../../src/world/data/formats/v2.js';
 export const API_PREFIX = '/api/editor';
 /** Default stand-alone port (Vite dev server is 5199; the API is mounted in it). */
 export const DEFAULT_PORT = 5280;
-/** Loopback only 鈥?the API can write repository files. */
+/** Loopback only — the API can write repository files. */
 export const SERVER_HOST = '127.0.0.1';
 
 /** The single file the v1 editor is allowed to write. */
 const PLACEMENT_FILE = 'placements.json';
-/** The v2 authored-object override layer (`MAP_EDITOR_V2_SPEC.md` 搂2). */
+/** The v2 authored-object override layer (`MAP_EDITOR_V2_SPEC.md` §2). */
 const EDITS_FILE = 'edits.json';
 /** A folder only counts as a map when this manifest exists. */
 const MANIFEST_FILE = 'map.json';
@@ -74,18 +76,24 @@ const MAX_MODEL_LENGTH = 64;
 /** v2 edits.json caps (a full 5000-entry override layer is still well below the body cap). */
 const MAX_EDITS = 5000;
 const MAX_EXTRAS = 500;
-/** World-space bounds for x/y/z and the allowed uniform scale range. */
+/** World-space bounds for x/z and the allowed uniform scale range. */
 const COORD_MIN = -500;
 const COORD_MAX = 500;
 const SCALE_MIN = 0.05;
 const SCALE_MAX = 10;
+/**
+ * v2.1 authored-object height: `y` in metres, relative to the original placement.
+ * Mirrors `EDITABLE_HEIGHT_LIMITS` from `src/world/data/editable.js` (spec v2.1 §1).
+ */
+const HEIGHT_MIN = -20;
+const HEIGHT_MAX = 200;
 /** Serialised field order. Kept in one place so GET/PUT cannot drift. */
 const PLACEMENT_FIELDS = Object.freeze(['model', 'x', 'y', 'z', 'ry', 's']);
 const PLACEMENT_KEYS = new Set(PLACEMENT_FIELDS);
 const PAYLOAD_KEYS = new Set(['version', 'placements']);
-/** v2 edits.json field order (spec 搂2): edits override one instance, extras duplicate one. */
-const EDIT_FIELDS = Object.freeze(['target', 'x', 'z', 'ry', 's', 'removed']);
-const EXTRA_FIELDS = Object.freeze(['target', 'from', 'x', 'z', 'ry', 's']);
+/** v2 edits.json field order (spec §2 / §2.1): edits override one instance, extras duplicate one. */
+const EDIT_FIELDS = Object.freeze(['target', 'x', 'y', 'z', 'ry', 's', 'removed']);
+const EXTRA_FIELDS = Object.freeze(['target', 'from', 'x', 'y', 'z', 'ry', 's']);
 const EDIT_KEYS = new Set(EDIT_FIELDS);
 const EXTRA_KEYS = new Set(EXTRA_FIELDS);
 const EDITS_PAYLOAD_KEYS = new Set(['version', 'edits', 'extras']);
@@ -247,7 +255,7 @@ function normalizePlacement(entry, index, issues, { rejectUnknownKeys }) {
   const s = readNumber('s', 1, { min: SCALE_MIN, max: SCALE_MAX });
 
   if (issues.length > issuesBefore) return null;
-  // Insert keys in serialisation order (model,x,y,z,ry,s) 鈥?see serialize().
+  // Insert keys in serialisation order (model,x,y,z,ry,s) — see serialize().
   return { model, x, y, z, ry, s };
 }
 
@@ -316,12 +324,13 @@ function parseEditTarget(target) {
 /**
  * Validate + normalise one `edits` entry.
  *
- * An edit is a *patch*: any subset of `x,z,ry,s` plus an optional `removed` flag is
+ * An edit is a *patch*: any subset of `x,y,z,ry,s` plus an optional `removed` flag is
  * accepted, but at least one of them must be present (otherwise the entry is a no-op).
  * Range/support checks are split: this function only does format + generic numeric
- * ranges; `validateEditsAgainstMap()` applies per-category capabilities.
+ * ranges; `validateEditsAgainstMap()` applies per-category capabilities (including the
+ * v2.1 `y` height gate and the `removed` + `y` conflict).
  *
- * @returns {{target: string, x?: number, z?: number, ry?: number, s?: number, removed?: boolean} | null}
+ * @returns {{target: string, x?: number, y?: number, z?: number, ry?: number, s?: number, removed?: boolean} | null}
  */
 function normalizeEditEntry(entry, index, issues, { rejectUnknownKeys }) {
   const issuesBefore = issues.length;
@@ -362,6 +371,7 @@ function normalizeEditEntry(entry, index, issues, { rejectUnknownKeys }) {
     numbers[field] = raw;
   };
   readNumber('x', { min: COORD_MIN, max: COORD_MAX });
+  readNumber('y', { min: HEIGHT_MIN, max: HEIGHT_MAX });
   readNumber('z', { min: COORD_MIN, max: COORD_MAX });
   readNumber('ry');
   readNumber('s', { min: SCALE_MIN, max: SCALE_MAX });
@@ -373,13 +383,13 @@ function normalizeEditEntry(entry, index, issues, { rejectUnknownKeys }) {
   }
 
   if (Object.keys(numbers).length === 0 && removed === undefined) {
-    addIssue(null, 'edit must contain at least one of x, z, ry, s or removed');
+    addIssue(null, 'edit must contain at least one of x, y, z, ry, s or removed');
   }
   if (issues.length > issuesBefore) return null;
 
-  // Insert keys in serialisation order (target,x,z,ry,s,removed) 鈥?see serializeEdits().
+  // Insert keys in serialisation order (target,x,y,z,ry,s,removed) — see serializeEdits().
   const normalized = { target };
-  for (const field of ['x', 'z', 'ry', 's']) {
+  for (const field of ['x', 'y', 'z', 'ry', 's']) {
     if (field in numbers) normalized[field] = numbers[field];
   }
   if (removed !== undefined) normalized.removed = removed;
@@ -390,9 +400,9 @@ function normalizeEditEntry(entry, index, issues, { rejectUnknownKeys }) {
  * Validate + normalise one `extras` entry (a duplicated authored instance).
  *
  * `target` is the bare category id; `from` is the original instance index; `x`/`z` are
- * required (an extra needs a placement) while `ry`/`s` are optional patches.
+ * required (an extra needs a placement) while `y`/`ry`/`s` are optional patches.
  *
- * @returns {{target: string, from: number, x: number, z: number, ry?: number, s?: number} | null}
+ * @returns {{target: string, from: number, x: number, y?: number, z: number, ry?: number, s?: number} | null}
  */
 function normalizeExtraEntry(entry, index, issues, { rejectUnknownKeys }) {
   const issuesBefore = issues.length;
@@ -440,15 +450,16 @@ function normalizeExtraEntry(entry, index, issues, { rejectUnknownKeys }) {
     numbers[field] = raw;
   };
   readNumber('x', { min: COORD_MIN, max: COORD_MAX, required: true });
+  readNumber('y', { min: HEIGHT_MIN, max: HEIGHT_MAX });
   readNumber('z', { min: COORD_MIN, max: COORD_MAX, required: true });
   readNumber('ry');
   readNumber('s', { min: SCALE_MIN, max: SCALE_MAX });
 
   if (issues.length > issuesBefore) return null;
 
-  // Insert keys in serialisation order (target,from,x,z,ry,s) 鈥?see serializeEdits().
+  // Insert keys in serialisation order (target,from,x,y,z,ry,s) — see serializeEdits().
   const normalized = { target, from };
-  for (const field of ['x', 'z', 'ry', 's']) {
+  for (const field of ['x', 'y', 'z', 'ry', 's']) {
     if (field in numbers) normalized[field] = numbers[field];
   }
   return normalized;
@@ -515,7 +526,11 @@ function describeIndexRange(count) {
 /**
  * Semantic validation: every target must exist in the pristine map data for its
  * category/index, and the category must support every field the entry uses
- * (`supports.yaw/scale/remove/duplicate` from `src/world/data/editable.js`).
+ * (`supports.yaw/scale/remove/duplicate/height` from `src/world/data/editable.js`).
+ *
+ * v2.1 `y` policy: a height lift may be combined with x/z/ry/s patches, but not with
+ * `removed: true` (a deleted object has no height) — rejected with an issue on `y`.
+ * Only array categories support height; every `hero.*` category rejects `y`.
  *
  * @param {object[]} edits normalised edits entries
  * @param {object[]} extras normalised extras entries
@@ -550,6 +565,13 @@ function validateEditsAgainstMap(edits, extras, inventory) {
     if ('removed' in entry && !category.supports?.remove) {
       addIssue('removed', `"${parsed.categoryId}" does not support removal`);
     }
+    if ('y' in entry) {
+      if (!category.supports?.height) {
+        addIssue('y', `"${parsed.categoryId}" does not support height (y)`);
+      } else if (entry.removed === true) {
+        addIssue('y', 'y cannot be combined with removed:true');
+      }
+    }
     if (seenTargets.has(entry.target)) {
       addIssue('target', `duplicate edit target "${entry.target}"`);
     }
@@ -579,6 +601,9 @@ function validateEditsAgainstMap(edits, extras, inventory) {
     if ('s' in entry && !category.supports?.scale) {
       addIssue('s', `"${entry.target}" does not support scale (s)`);
     }
+    if ('y' in entry && !category.supports?.height) {
+      addIssue('y', `"${entry.target}" does not support height (y)`);
+    }
   });
   if (extraIssues.length > 0) {
     fail(400, 'INVALID_EXTRAS', `invalid extras (${extraIssues.length} issue${extraIssues.length === 1 ? '' : 's'})`, limitedIssues(extraIssues));
@@ -587,7 +612,7 @@ function validateEditsAgainstMap(edits, extras, inventory) {
 
 /**
  * Parse `edits.json`. A missing file is a valid, empty override layer; a corrupt file is
- * a server-side data error (500) rather than silently "no edits" 鈥?the editor must not
+ * a server-side data error (500) rather than silently "no edits" — the editor must not
  * overwrite a broken file with empty data.
  */
 async function readEditsDocument(file) {
@@ -648,7 +673,8 @@ async function readEditsDocument(file) {
 
 /**
  * Parse `placements.json`. A missing file is a valid, empty document; a corrupt
- * file is a server-side data error (500) rather than silently "0 placements" 鈥? * the editor must not overwrite a broken file with empty data.
+ * file is a server-side data error (500) rather than silently "0 placements" —
+ * the editor must not overwrite a broken file with empty data.
  */
 async function readPlacementsDocument(file) {
   let stats;

@@ -25,10 +25,18 @@
  *
  * Supported override fields (per §3 capability table):
  *   - `x`, `z`   every category (tuple categories write indices `[0]` / `[1]`)
+ *   - `y`        only categories with `supports.height` (v2.1: a pure VISUAL vertical
+ *                lift relative to the original ground placement; XZ colliders and enemy
+ *                spawns are derived before the lifted entry is detached from the layout)
  *   - `ry`       only categories with `supports.yaw` (barrels/truck store it as `yaw`)
  *   - `s`        only categories with `supports.scale`
  *   - `removed`  only categories with `supports.remove`
  *   - `extras`   only categories with `supports.duplicate`
+ *
+ * v2.1 lifted objects: `applyLayoutEdits()` returns `{ layout, lifted }` instead of only the
+ * layout. `lifted` is `[{ categoryId, entry, y }]`; the adapters derive collision / spawns
+ * with those entries still present and only then call `detachLiftedLayoutObjects()` so the
+ * regular builders skip them and `src/world/lifted.js` rebuilds them as raised groups.
  */
 
 import { deepClone, isFiniteNumber, isPlainObject } from './schema.js';
@@ -37,26 +45,31 @@ import { deepClone, isFiniteNumber, isPlainObject } from './schema.js';
 const V1_FORMAT = 'sandstrike/map@1';
 const V2_FORMAT = 'sandstrike/map@2';
 
+/** v2.1 authored-object height lift limits (metres, relative to the ground placement). */
+export const EDITABLE_HEIGHT_LIMITS = Object.freeze({ min: -20, max: 200 });
+const HEIGHT_MIN = EDITABLE_HEIGHT_LIMITS.min;
+const HEIGHT_MAX = EDITABLE_HEIGHT_LIMITS.max;
+
 /** `<categoryId>:<index>` edit target. */
 const TARGET_RE = /^([A-Za-z0-9_.-]+):(\d+)$/;
 /** `[a-zA-Z0-9_.-]` category id (extras target). */
 const CATEGORY_ID_RE = /^[A-Za-z0-9_.-]+$/;
 
-/** Fields an `edits[]` entry may carry (§2: x/z/ry/s/removed). */
-export const EDITABLE_EDIT_KEYS = Object.freeze(['target', 'x', 'z', 'ry', 's', 'removed']);
+/** Fields an `edits[]` entry may carry (§2: x/y/z/ry/s/removed). */
+export const EDITABLE_EDIT_KEYS = Object.freeze(['target', 'x', 'y', 'z', 'ry', 's', 'removed']);
 /** Fields an `extras[]` entry may carry (source index + transform overrides). */
-export const EDITABLE_EXTRA_KEYS = Object.freeze(['target', 'from', 'x', 'z', 'ry', 's']);
+export const EDITABLE_EXTRA_KEYS = Object.freeze(['target', 'from', 'x', 'y', 'z', 'ry', 's']);
 
 // --------------------------------------------------------------- capability sets
 
-/** Supports yaw/scale/remove/duplicate unless overridden; removal/duplication default on. */
+/** Supports yaw/scale/remove/duplicate/height unless overridden; array rows lift. */
 function caps(overrides = {}) {
-  return Object.freeze({ yaw: false, scale: false, remove: true, duplicate: true, ...overrides });
+  return Object.freeze({ yaw: false, scale: false, remove: true, duplicate: true, height: true, ...overrides });
 }
 
-/** Hero / singleton categories: move-only, never removable / duplicable. */
+/** Hero / singleton categories: move-only, never removable / duplicable / liftable. */
 function heroCaps(overrides = {}) {
-  return Object.freeze({ yaw: false, scale: false, remove: false, duplicate: false, ...overrides });
+  return Object.freeze({ yaw: false, scale: false, remove: false, duplicate: false, height: false, ...overrides });
 }
 
 /** Freeze one registry row (public API objects must not be mutated by consumers). */
@@ -336,6 +349,31 @@ function categoryKnown(categoryId) {
   return EDITABLE_CATEGORIES.some((entry) => entry.id === categoryId);
 }
 
+/**
+ * `supports.height` lookup by category id (format-agnostic: ids are shared per format and
+ * only `hero.campfire` exists in both registries, always without height support).
+ */
+function categorySupportsHeight(categoryId) {
+  const category = EDITABLE_CATEGORIES.find((entry) => entry.id === categoryId);
+  return category ? category.supports.height === true : false;
+}
+
+/** v2.1: validate an optional `y` height lift (finite / range / capability). */
+function validateHeightField(entry, path, errors, categoryId) {
+  if (entry.y === undefined) return;
+  if (!isFiniteNumber(entry.y)) {
+    errors.push(`${path}.y: expected a finite number`);
+    return;
+  }
+  if (entry.y < HEIGHT_MIN || entry.y > HEIGHT_MAX) {
+    errors.push(`${path}.y: expected a number in [${HEIGHT_MIN}, ${HEIGHT_MAX}]`);
+    return;
+  }
+  if (categoryId && !categorySupportsHeight(categoryId)) {
+    errors.push(`${path}.y: "${categoryId}" does not support height (y)`);
+  }
+}
+
 function validateEditEntry(entry, path, errors) {
   if (!isPlainObject(entry)) {
     errors.push(`${path}: expected an object`);
@@ -347,8 +385,9 @@ function validateEditEntry(entry, path, errors) {
   const parsed = parseTarget(entry.target);
   if (!parsed) errors.push(`${path}.target: expected a string like "<categoryId>:<index>"`);
   else if (!categoryKnown(parsed.categoryId)) errors.push(`${path}.target: unknown editable category "${parsed.categoryId}"`);
+  validateHeightField(entry, path, errors, parsed?.categoryId);
 
-  let overrides = 0;
+  let overrides = entry.y !== undefined ? 1 : 0;
   for (const key of ['x', 'z', 'ry', 's']) {
     if (entry[key] === undefined) continue;
     overrides++;
@@ -357,8 +396,9 @@ function validateEditEntry(entry, path, errors) {
   if (entry.removed !== undefined) {
     overrides++;
     if (typeof entry.removed !== 'boolean') errors.push(`${path}.removed: expected a boolean`);
+    else if (entry.removed === true && entry.y !== undefined) errors.push(`${path}.y: y cannot be combined with removed:true`);
   }
-  if (!overrides) errors.push(`${path}: expected at least one of x, z, ry, s, removed`);
+  if (!overrides) errors.push(`${path}: expected at least one of x, y, z, ry, s, removed`);
 }
 
 function validateExtraEntry(entry, path, errors) {
@@ -372,6 +412,7 @@ function validateExtraEntry(entry, path, errors) {
   const categoryId = parseCategoryId(entry.target);
   if (!categoryId) errors.push(`${path}.target: expected an editable category id (no ":index")`);
   else if (!categoryKnown(categoryId)) errors.push(`${path}.target: unknown editable category "${categoryId}"`);
+  validateHeightField(entry, path, errors, categoryId);
 
   if (!Number.isInteger(entry.from) || entry.from < 0) {
     errors.push(`${path}.from: expected a non-negative integer (original layout index)`);
@@ -466,9 +507,13 @@ function storeYaw(entry, ry) {
  * Unsupported capabilities are silently ignored (the server / `validateEditsShape`
  * reject them before they reach the runtime; the runtime stays forgiving).
  *
+ * v2.1 note: `y` is a *runtime visual lift*, not a field of the authoring format — it is
+ * deliberately not written here. `applyLayoutEdits()` collects it in its `lifted` plan and
+ * `src/world/lifted.js` applies it to the per-instance parent group instead.
+ *
  * @param {object} category registry row
  * @param {object|number[]} entry normalised layout entry
- * @param {{x?:number,z?:number,ry?:number,s?:number}} patch
+ * @param {{x?:number,z?:number,ry?:number,s?:number,y?:number}} patch
  * @returns {object|number[]} copy
  */
 export function writeEditableTransform(category, entry, patch = {}) {
@@ -582,18 +627,26 @@ function snapshotEntry(entry) {
  *     extra's transform overrides on top;
  *   - every target index refers to the original normalised order, never to an array that
  *     has already been spliced / extended;
+ *   - v2.1 `y`: entries with a finite `y` on a `supports.height` category are collected in
+ *     the returned `lifted` list. `y` is NOT written into the layout entry (the authoring
+ *     format has no such field); the entry stays at its ground XZ so collision derivation
+ *     sees it, and the adapter detaches it afterwards via `detachLiftedLayoutObjects()`.
+ *     Extras with `y` are appended to the layout first and collected too, so a removed /
+ *     lifted clone still contributes its (grounded) collider once;
  *   - unknown categories / out-of-range indexes / unsupported capabilities are ignored
  *     (the server validates writes; the game must never crash on a stale edits file).
  *
  * @param {object} layout normalised layout from the matching format adapter
  * @param {object} edits `{ version, edits, extras }` (raw or normalised)
  * @param {string} [format] map format id (`sandstrike/map@1|@2`); inferred from the layout
- * @returns {object} the same layout object, mutated
+ * @returns {{ layout: object, lifted: Array<{categoryId:string, entry:object|number[], y:number}> }}
+ *          the same layout object (mutated) plus the v2.1 visual-lift plan
  */
 export function applyLayoutEdits(layout, edits, format) {
-  if (!isPlainObject(layout)) return layout;
+  if (!isPlainObject(layout)) return { layout, lifted: [] };
   const normalized = normalizeEdits(edits);
-  if (!normalized.edits.length && !normalized.extras.length) return layout;
+  const lifted = [];
+  if (!normalized.edits.length && !normalized.extras.length) return { layout, lifted };
 
   const mapFormat = canonicalFormat(format) ?? (isPlainObject(layout.island) ? 'v2' : 'v1');
   const categories = new Map(editableCategoriesForFormat(mapFormat).map((entry) => [entry.id, entry]));
@@ -610,6 +663,8 @@ export function applyLayoutEdits(layout, edits, format) {
 
   // ------------------------------------------------------- 1. overrides / removals
   const removals = new Map();
+  /** Original-order lift requests: original index is resolved to a live entry after removals. */
+  const pendingLifts = new Map();
   for (const edit of normalized.edits) {
     if (!isPlainObject(edit)) continue;
     const parsed = parseTarget(edit.target);
@@ -620,7 +675,8 @@ export function applyLayoutEdits(layout, edits, format) {
     if (!slot) continue;
 
     if (!slot.isArray) {
-      // Singleton hero object: only index 0 exists and it cannot be removed / duplicated.
+      // Singleton hero object: only index 0 exists; it cannot be removed / duplicated and
+      // `supports.height` is false for every hero row, so `y` is ignored.
       if (parsed.index !== 0 || edit.removed === true) continue;
       const next = writeEditableTransform(category, slot.value, edit);
       for (const key of Object.keys(next)) slot.value[key] = next[key];
@@ -640,9 +696,18 @@ export function applyLayoutEdits(layout, edits, format) {
       continue;
     }
     slot.value[parsed.index] = writeEditableTransform(category, current, edit);
+    if (isFiniteNumber(edit.y) && category.supports?.height) {
+      pendingLifts.set(`${category.id}:${parsed.index}`, {
+        categoryId: category.id,
+        index: parsed.index,
+        y: edit.y,
+      });
+    }
   }
 
   // ------------------------------------------------------------------- 2. extras
+  /** Extras are appended; their (lifted) copies are stable references for the detach pass. */
+  const extraLifts = [];
   for (const extra of normalized.extras) {
     if (!isPlainObject(extra)) continue;
     const categoryId = parseCategoryId(extra.target);
@@ -655,7 +720,11 @@ export function applyLayoutEdits(layout, edits, format) {
     const snapshot = originals.get(categoryId);
     const source = Array.isArray(snapshot) ? snapshot[extra.from] : undefined;
     if (source === undefined || source === null) continue;
-    slot.value.push(writeEditableTransform(category, source, extra));
+    const appended = writeEditableTransform(category, source, extra);
+    slot.value.push(appended);
+    if (isFiniteNumber(extra.y) && category.supports?.height) {
+      extraLifts.push({ categoryId, entry: appended, y: extra.y });
+    }
   }
 
   // ----------------------------------------------------------------- 3. removals
@@ -666,16 +735,66 @@ export function applyLayoutEdits(layout, edits, format) {
     for (const index of descending) slot.value.splice(index, 1);
   }
 
-  return layout;
+  // ------------------------------------------- 4. resolve original-index lift entries
+  // Removal splices shift the live array; an original index that was itself removed wins
+  // (it is gone), otherwise it lands at `index - (#removed indexes below it)`.
+  const originalLifts = [];
+  for (const lift of pendingLifts.values()) {
+    const slot = slots.get(lift.categoryId);
+    if (!slot?.isArray) continue;
+    const removed = removals.get(lift.categoryId);
+    if (removed?.has(lift.index)) continue;
+    let below = 0;
+    if (removed) for (const index of removed) if (index < lift.index) below++;
+    const entry = slot.value[lift.index - below];
+    if (!isPlainObject(entry) && !Array.isArray(entry)) continue;
+    originalLifts.push({ categoryId: lift.categoryId, entry, y: lift.y });
+  }
+  lifted.push(...originalLifts, ...extraLifts);
+
+  return { layout, lifted };
+}
+
+/**
+ * Remove every lifted entry from its layout array (v2.1) **after** collision / enemy-spawn
+ * derivation, so the regular world builders skip those instances and
+ * `src/world/lifted.js` builds them once as raised per-instance groups.
+ *
+ * Entries are removed by reference (not by index), so earlier removals / splices cannot
+ * mis-target an object; tuple entries and duplicates are supported. Every lifted category
+ * is an array row (`supports.height` is false for all hero singletons), so no singleton
+ * handling is needed. Returns the same `lifted` list (entries included) for the runtime.
+ *
+ * @param {object} layout mutated layout returned by `applyLayoutEdits()`
+ * @param {Array<{categoryId:string, entry:object|number[], y:number}>} lifted
+ * @returns {Array<{categoryId:string, entry:object|number[], y:number}>}
+ */
+export function detachLiftedLayoutObjects(layout, lifted) {
+  const list = Array.isArray(lifted) ? lifted : [];
+  if (!isPlainObject(layout) || list.length === 0) return list;
+  const format = isPlainObject(layout.island) ? 'v2' : 'v1';
+  const categories = new Map(editableCategoriesForFormat(format).map((entry) => [entry.id, entry]));
+  for (const item of list) {
+    if (!isPlainObject(item) || typeof item.categoryId !== 'string') continue;
+    const category = categories.get(item.categoryId);
+    if (!category || item.entry === undefined || item.entry === null) continue;
+    const slot = resolveSlot(layout, category);
+    if (!slot?.isArray) continue;
+    const index = slot.value.indexOf(item.entry);
+    if (index >= 0) slot.value.splice(index, 1);
+  }
+  return list;
 }
 
 export default {
   EDITABLE_CATEGORIES,
   EDITABLE_BUILDERS,
+  EDITABLE_HEIGHT_LIMITS,
   listEditableObjects,
   readEditableTransform,
   writeEditableTransform,
   applyLayoutEdits,
+  detachLiftedLayoutObjects,
   validateEditsShape,
   normalizeEdits,
 };

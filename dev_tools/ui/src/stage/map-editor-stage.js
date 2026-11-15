@@ -15,6 +15,16 @@
  *                       via `PUT /api/editor/maps/:id/edits` (`editsDirty`).
  * `REVERT` re-reads both files from the server and rebuilds every group in place.
  *
+ * v2.1 increment (`dev_tools/MAP_EDITOR_V2_1_SPEC.md`):
+ *   - original objects accept an optional visual Y lift (`supports.height`, -20..200 m,
+ *     pure visual: runtime collision / spawns stay at the original ground XZ);
+ *   - `Ctrl/Cmd+D` quick-duplicates the current selection (placement OR original object,
+ *     new copy selected, existing y/ry/s kept);
+ *   - a forgiving Box3 picking fallback makes sparse / no-collision-volume objects
+ *     (long shade, platform, flags, tree canopies) clickable and draggable even when the
+ *     cursor misses their visible geometry — mesh hits keep priority, empty space still
+ *     deselects.
+ *
  * Interaction (left mouse button):
  *   - click a placement OR an original object   -> select (orange BoxHelper)
  *   - drag the selection                        -> move on the horizontal plane
@@ -22,7 +32,8 @@
  *   - click empty space                         -> deselect
  *   - Del / Backspace                           -> delete selection (original: if supported)
  *   - [ / ]                                     -> rotate 15° (original: if category supports yaw)
- *   - G                                         -> snap PLACEMENT to ground (authored has no Y snap)
+ *   - Ctrl/Cmd+D                                -> duplicate the selection next to itself
+ *   - G                                         -> snap PLACEMENT to ground (authored keeps its lift)
  *   - Esc                                       -> cancel drag / deselect
  *   - Ctrl+S / Cmd+S                            -> save through the editor API
  * WASD/QE/Shift/R/wheel keep working (free-fly camera from map-stage.js).
@@ -73,6 +84,9 @@ const PLACEMENT_MIN = -500;
 const PLACEMENT_MAX = 500;
 const SCALE_MIN = 0.05;
 const SCALE_MAX = 10;
+/** Authored-object lift limits (v2.1 spec §1): relative to the original ground placement. */
+const HEIGHT_MIN = -20;
+const HEIGHT_MAX = 200;
 const DEFAULT_SCALE = 1;
 /** Highlight colour (dev-tools "hot" orange). */
 const SELECT_COLOR = 0xff8a3c;
@@ -155,7 +169,8 @@ function sanitizePatch(patch) {
 
 /**
  * Valid numbers for an authored-object patch, limited to the category capabilities:
- * `x/z` always, `ry` only when `supports.yaw`, `s` only when `supports.scale`.
+ * `x/z` always, `ry` only when `supports.yaw`, `s` only when `supports.scale` and
+ * `y` (v2.1 visual lift, -20..200 m) only when `supports.height`.
  */
 function sanitizeAuthoredPatch(record, patch) {
   const out = {};
@@ -164,6 +179,10 @@ function sanitizeAuthoredPatch(record, patch) {
   if (Object.prototype.hasOwnProperty.call(patch, 'x')) {
     const value = Number(patch.x);
     if (Number.isFinite(value)) out.x = round(clamp(value, PLACEMENT_MIN, PLACEMENT_MAX), ROUND_POSITION);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'y') && supports.height) {
+    const value = Number(patch.y);
+    if (Number.isFinite(value)) out.y = round(clamp(value, HEIGHT_MIN, HEIGHT_MAX), ROUND_POSITION);
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'z')) {
     const value = Number(patch.z);
@@ -913,7 +932,8 @@ export function createMapEditorStage({
     const base = { ...source.base };
     const current = {
       x: round(clamp(source.current.x + DUPLICATE_OFFSET, PLACEMENT_MIN, PLACEMENT_MAX), ROUND_POSITION),
-      y: base.y,
+      // v2.1: a duplicate keeps the source's visual lift (and yaw / scale) unchanged.
+      y: finite(source.current.y, 0),
       z: round(clamp(source.current.z, PLACEMENT_MIN, PLACEMENT_MAX), ROUND_POSITION),
       ry: finite(source.current.ry, base.ry),
       s: finite(source.current.s, base.s),
@@ -980,6 +1000,10 @@ export function createMapEditorStage({
   // -------------------------------------------------------------------------
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
+  /** World-space padding around a candidate group's Box3 for the forgiving pick path. */
+  const PICK_BOX_PADDING = 0.1;
+  const pickBox = new THREE.Box3();
+  const pickBoxHit = new THREE.Vector3();
   const scratchVec = new THREE.Vector3();
   const scratchVec2 = new THREE.Vector3();
   const scratchPlane = new THREE.Plane();
@@ -1001,25 +1025,35 @@ export function createMapEditorStage({
 
   /**
    * Hit-test both placement groups and authored-object groups.
+   *
+   * Fast path: a normal mesh raycast picks the visible geometry (unchanged v2 behaviour).
+   * If that misses, a forgiving Box3 fallback (v2.1 spec §2) ray-intersects each candidate
+   * group's world-space bounding box and returns the nearest one — sparse / no-collision
+   * objects (`hero.aLongShade`, `hero.aPlatform`, flags, tree canopies) become clickable
+   * and draggable instead of being unselectable. Tight padding keeps neighbouring objects
+   * from stealing clicks, and truly empty space still returns null.
+   *
    * @returns {{kind:'placement',index:number,point:THREE.Vector3|null}
    *   | {kind:'authored',id:string,point:THREE.Vector3|null} | null}
    */
   function pickTarget(event) {
     const camera = updateRayFromEvent(event);
     if (!camera) return null;
+    /** @type {Array<{kind:'placement'|'authored', index?:number, id?:string, group:THREE.Group}>} */
     const candidates = [];
-    for (const record of records) {
-      if (record && record.group) candidates.push(record.group);
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      if (record && record.group) candidates.push({ kind: 'placement', index: i, group: record.group });
     }
     for (const record of authoredRecords) {
-      if (record.group && !record.removed) candidates.push(record.group);
+      if (record.group && !record.removed) candidates.push({ kind: 'authored', id: record.id, group: record.group });
     }
     if (!candidates.length) return null;
     let hits = [];
     try {
-      hits = raycaster.intersectObjects(candidates, true);
+      hits = raycaster.intersectObjects(candidates.map((candidate) => candidate.group), true);
     } catch (error) {
-      return null;
+      hits = [];
     }
     for (const hit of hits) {
       let node = hit.object;
@@ -1041,7 +1075,30 @@ export function createMapEditorStage({
         node = node.parent;
       }
     }
-    return null;
+    // ---------------------------------------------------- forgiving Box3 fallback
+    let best = null;
+    for (const candidate of candidates) {
+      const group = candidate.group;
+      if (!group) continue;
+      try {
+        group.updateWorldMatrix(true, true);
+        pickBox.setFromObject(group);
+      } catch (error) {
+        continue;
+      }
+      if (pickBox.isEmpty()) continue;
+      pickBox.expandByScalar(PICK_BOX_PADDING);
+      const point = raycaster.ray.intersectBox(pickBox, pickBoxHit);
+      if (!point) continue;
+      const distance = raycaster.ray.origin.distanceTo(point);
+      if (!best || distance < best.distance) {
+        best = { kind: candidate.kind, index: candidate.index, id: candidate.id, point: point.clone(), distance };
+      }
+    }
+    if (!best) return null;
+    return best.kind === 'placement'
+      ? { kind: 'placement', index: best.index, point: best.point }
+      : { kind: 'authored', id: best.id, point: best.point };
   }
 
   /** Intersect the pointer ray with the horizontal plane through `height`. */
@@ -1563,7 +1620,7 @@ export function createMapEditorStage({
   };
 
   // -------------------------------------------------------------------------
-  // Keyboard shortcuts (Delete / [ ] / G / Esc / Ctrl+S)
+  // Keyboard shortcuts (Delete / [ ] / G / Esc / Ctrl+S / Ctrl+D)
   // -------------------------------------------------------------------------
   function onKeyDown(event) {
     if (!active || disposed) return;
@@ -1574,6 +1631,19 @@ export function createMapEditorStage({
       void save().catch(() => {
         /* the UI is informed through onSaveResult */
       });
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && code === 'KeyD') {
+      // v2.1 spec §3: quick duplicate for the current selection (placement OR authored).
+      event.preventDefault?.();
+      if (selected && selected.kind === 'placement') {
+        duplicatePlacement(selected.index);
+      } else if (selected && selected.kind === 'authored') {
+        const record = authoredRecord(selected.id);
+        if (record && !record.removed && record.supports && record.supports.duplicate) {
+          duplicateAuthored(record.id);
+        }
+      }
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;

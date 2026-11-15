@@ -6,7 +6,11 @@
  *
  *   { id, name, subtitle, description, format,
  *     collisionBoxes, playerSpawn, enemySpawns, mapBounds, landmarks, warnings, placements,
- *     layout, terrain, environment, dressing }
+ *     edits, lifted, layout, terrain, environment, dressing }
+ *
+ * `lifted` (v2.1) is the runtime visual-lift plan `[{ categoryId, entry, y }]`: those
+ * authored instances were detached from `layout` after their grounded colliders / enemy
+ * spawns were derived, and `src/world/lifted.js` rebuilds them raised by `y`.
  *
  * Output is plain structured-cloneable data (no functions, no three.js objects), so it
  * can be cached, diffed, dumped to JSON or cloned into per-build contexts.
@@ -37,7 +41,7 @@ import {
 import * as v1 from './formats/v1.js';
 import * as v2 from './formats/v2.js';
 import { ISLAND_LAYOUT_KEYS } from './formats/v2.js';
-import { EDITABLE_CATEGORIES, validateEditsShape } from './editable.js';
+import { EDITABLE_CATEGORIES, EDITABLE_HEIGHT_LIMITS, validateEditsShape } from './editable.js';
 
 /** Registered adapters keyed by manifest `format`. Add a new format by importing its adapter. */
 const ADAPTERS = Object.freeze({
@@ -69,11 +73,19 @@ export function listMaps() {
 /**
  * Load and normalise one map by id.
  *
+ * `edits.json` is a USER overlay on top of the authored map: validation of the base layout
+ * contract (arrays / bounds / shore / spawns / warnings) runs on the PRISTINE
+ * normalisation when a non-empty overlay is present, while the overlay itself is validated
+ * structurally (`validateEditsForFormat` / `validateMapEdits`). A saved edit that moves an
+ * authored object far away therefore still loads (the game must not refuse the map), while
+ * a broken base part or a malformed overlay still throws.
+ *
  * @param {string} [id] map id registered in `src/config/maps/index.js`
  * @param {{ includeEdits?: boolean }} [options] `includeEdits: false` loads the pristine
  *        authored layout (no `edits.json` overlay); the map editor uses that and applies
  *        its in-memory edits itself. Defaults to `true` (game behaviour).
- * @returns {object} normalised map data (pure, structured-cloneable)
+ * @returns {object} normalised map data (pure, structured-cloneable; includes `edits`,
+ *          `lifted` and the edited `layout`)
  * @throws {Error} when the id is unknown (message lists the available ids) or the map
  *                 is malformed / uses an unsupported `format`
  */
@@ -103,6 +115,17 @@ export function loadMap(id, options = {}) {
   // The editor loads the pristine layout (`includeEdits:false`) and overlays its own
   // in-memory edits; the game always includes the statically imported `edits.json`.
   const includeEdits = options?.includeEdits !== false;
+  const rawEdits = includeEdits ? source.parts?.edits : undefined;
+  const formatTag = editableFormatTag(format);
+
+  // v2.1: the overlay is USER data on top of the authored map. Validate the overlay
+  // document itself (shape / y capability / per-format category ids), but validate the
+  // base layout contract (arrays / bounds / shore / spawn health / warnings) on the
+  // PRISTINE normalisation: a saved edit may legitimately move an authored object far
+  // away, and that must never make the map itself "invalid" (the game must still load it).
+  const overlayValidation = includeEdits
+    ? validateEditsForFormat(rawEdits, formatTag)
+    : { ok: true, errors: [] };
   const parts = includeEdits ? source.parts : { ...source.parts, edits: undefined };
   const data = normalize({ id: requested, manifest: deepClone(manifest), parts });
 
@@ -111,11 +134,117 @@ export function loadMap(id, options = {}) {
   if (impure.length) {
     throw new Error(`[maps] map "${requested}" produced non-plain data:\n - ${impure.slice(0, 10).join('\n - ')}`);
   }
-  const validation = validateMapData(data);
-  if (!validation.ok) {
-    throw new Error(`[maps] map "${requested}" failed validation:\n - ${validation.errors.join('\n - ')}`);
+
+  const hasOverlay = includeEdits && (
+    (Array.isArray(data.edits?.edits) && data.edits.edits.length > 0)
+    || (Array.isArray(data.edits?.extras) && data.edits.extras.length > 0)
+  );
+  const validationErrors = [];
+  if (hasOverlay) {
+    const pristine = normalize({
+      id: requested,
+      manifest: deepClone(manifest),
+      parts: { ...source.parts, edits: undefined },
+    });
+    validationErrors.push(...validateMapData(pristine).errors);
+    validationErrors.push(...overlayValidation.errors);
+    // Overlay plan checks on the edited normalisation: shape / category capability of the
+    // normalised edits payload plus the `data.lifted` plan (the base layout was validated
+    // on the pristine normalisation above, not on the edited one).
+    validationErrors.push(...validateMapEdits(data).errors);
+  } else {
+    validationErrors.push(...overlayValidation.errors, ...validateMapData(data).errors);
+  }
+  const uniqueErrors = [...new Set(validationErrors)];
+  if (uniqueErrors.length) {
+    throw new Error(`[maps] map "${requested}" failed validation:\n - ${uniqueErrors.join('\n - ')}`);
   }
   return data;
+}
+
+/** `'v1' | 'v2'` editable-registry tag for a map format id (unknown formats → v1). */
+export function editableFormatTag(format) {
+  return format === MAP_FORMAT_ISLAND ? 'v2' : 'v1';
+}
+
+/**
+ * Validate one `edits.json` payload for a map format: structure via `validateEditsShape()`
+ * plus per-format editable-category gating. Accepts the raw part or the normalised
+ * `{version,edits,extras}` object; `undefined` / `null` (missing part) is valid.
+ *
+ * @param {unknown} edits
+ * @param {string} mapFormat `'v1' | 'v2'` (or a `sandstrike/map@N` id)
+ * @returns {{ ok: boolean, errors: string[] }}
+ */
+export function validateEditsForFormat(edits, mapFormat) {
+  const errors = [];
+  if (edits === undefined || edits === null) return { ok: true, errors };
+  if (!requireObject(errors, edits, 'data.edits')) return { ok: false, errors };
+  const shape = validateEditsShape(edits);
+  for (const message of shape.errors) errors.push(`data.edits: ${message}`);
+  if (shape.ok) {
+    const tag = mapFormat === 'v2' || mapFormat === MAP_FORMAT_ISLAND ? 'v2' : 'v1';
+    const allowed = new Set(
+      EDITABLE_CATEGORIES.filter((entry) => entry.format === tag || entry.format === 'both').map((entry) => entry.id),
+    );
+    const checkCategory = (target, path) => {
+      const categoryId = typeof target === 'string' ? target.split(':')[0].trim() : '';
+      if (!categoryId) return; // malformed target already reported by validateEditsShape
+      if (!allowed.has(categoryId)) errors.push(`${path}: "${categoryId}" is not editable on ${tag} maps`);
+    };
+    for (const [i, edit] of (edits.edits ?? []).entries()) checkCategory(edit?.target, `data.edits.edits[${i}].target`);
+    for (const [i, extra] of (edits.extras ?? []).entries()) checkCategory(extra?.target, `data.edits.extras[${i}].target`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Validate the v2.1 overlay fields of a normalised map data object: the `data.edits`
+ * document (shape + per-format category gating) and the `data.lifted` runtime plan
+ * (category / capability / y range / entry shape). Does NOT validate the base layout —
+ * `loadMap()` validates that on the pristine normalisation.
+ *
+ * @param {object} data normalised map data (`loadMap()` output shape)
+ * @returns {{ ok: boolean, errors: string[] }}
+ */
+export function validateMapEdits(data) {
+  const errors = [];
+  if (!isPlainObject(data)) return { ok: false, errors: ['data: expected an object'] };
+  const mapFormat = data.format === MAP_FORMAT_ISLAND ? 'v2' : 'v1';
+  errors.push(...validateEditsForFormat(data.edits, mapFormat).errors);
+
+  if (data.lifted !== undefined) {
+    const lifted = requireArray(errors, data.lifted, 'data.lifted');
+    const allowed = new Set(
+      EDITABLE_CATEGORIES.filter((entry) => entry.format === mapFormat || entry.format === 'both').map((entry) => entry.id),
+    );
+    for (const [i, item] of (Array.isArray(lifted) ? lifted.entries() : [])) {
+      const path = `data.lifted[${i}]`;
+      if (!isPlainObject(item)) {
+        errors.push(`${path}: expected an object`);
+        continue;
+      }
+      check(errors, typeof item.categoryId === 'string' && item.categoryId.length > 0, `${path}.categoryId: expected a non-empty string`);
+      check(errors, isFiniteNumber(item.y), `${path}.y: expected a finite number`);
+      if (isFiniteNumber(item.y)) {
+        check(
+          errors,
+          item.y >= EDITABLE_HEIGHT_LIMITS.min && item.y <= EDITABLE_HEIGHT_LIMITS.max,
+          `${path}.y: expected a number in [${EDITABLE_HEIGHT_LIMITS.min}, ${EDITABLE_HEIGHT_LIMITS.max}]`,
+        );
+      }
+      if (!isPlainObject(item.entry) && !Array.isArray(item.entry)) errors.push(`${path}.entry: expected a layout entry object`);
+      if (typeof item.categoryId === 'string') {
+        if (!allowed.has(item.categoryId)) {
+          errors.push(`${path}.categoryId: "${item.categoryId}" is not editable on ${mapFormat} maps`);
+        } else {
+          const category = EDITABLE_CATEGORIES.find((entry) => entry.id === item.categoryId && (entry.format === mapFormat || entry.format === 'both'));
+          if (category && category.supports.height !== true) errors.push(`${path}.categoryId: "${item.categoryId}" does not support height (y)`);
+        }
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 /**
@@ -190,30 +319,14 @@ export function validateMapData(data) {
     }
   });
 
-  // ----------------------------------------------------------------------- edits
-  // Map-editor v2 override layer (`edits.json`). Structure comes from the shared
-  // registry helper; on top of that every category id must be editable on THIS map
-  // format, so a stale / cross-map edits file can never silently move unknown objects.
-  // Semantic target resolution (index in range, capability supported) is the editor
-  // server's job — it enumerates the pristine source parts.
-  if (data.edits !== undefined && data.edits !== null) {
-    requireObject(errors, data.edits, 'data.edits');
-    const shape = validateEditsShape(data.edits);
-    for (const message of shape.errors) errors.push(`data.edits: ${message}`);
-    if (shape.ok) {
-      const mapFormat = data.format === MAP_FORMAT_ISLAND ? 'v2' : 'v1';
-      const allowed = new Set(
-        EDITABLE_CATEGORIES.filter((entry) => entry.format === mapFormat || entry.format === 'both').map((entry) => entry.id),
-      );
-      const checkCategory = (target, path) => {
-        const categoryId = typeof target === 'string' ? target.split(':')[0].trim() : '';
-        if (!categoryId) return; // malformed target already reported by validateEditsShape
-        if (!allowed.has(categoryId)) errors.push(`${path}: "${categoryId}" is not editable on ${mapFormat} maps`);
-      };
-      for (const [i, edit] of (data.edits.edits ?? []).entries()) checkCategory(edit?.target, `data.edits.edits[${i}].target`);
-      for (const [i, extra] of (data.edits.extras ?? []).entries()) checkCategory(extra?.target, `data.edits.extras[${i}].target`);
-    }
-  }
+  // ------------------------------------------------------- edits + lifted overlay
+  // Map-editor override layer (`edits.json`) and its v2.1 visual-lift plan. Shape,
+  // capabilities and per-map-format category ids are validated by the shared helper; the
+  // BASE layout contract (arrays / bounds / shore / spawns) is validated below on whatever
+  // layout this data object carries. `loadMap()` runs the base checks on the pristine
+  // normalisation when a user overlay is present, so a saved edit can never make the
+  // authored map fail its own contract.
+  for (const message of validateMapEdits(data).errors) errors.push(message);
 
   // --------------------------------------------------------------------- layout
   if (data.style === 'island') {
@@ -321,7 +434,7 @@ function validateIslandMapData(data, errors) {
     for (const [group, keys] of Object.entries(ISLAND_LAYOUT_KEYS)) {
       for (const key of keys) {
         const allowance = key === 'jetties' ? guardRadius + 14 : group === 'shore' ? guardRadius + 8 : guardRadius + 6;
-        for (const [index, item] of (island[key] ?? []).entries()) {
+        for (const [index, item] of (Array.isArray(island[key]) ? island[key] : []).entries()) {
           if (!isPlainObject(item)) continue;
           const r = Math.hypot(item.x, item.z);
           if (r > allowance) {

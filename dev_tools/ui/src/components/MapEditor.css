@@ -1365,6 +1365,26 @@
   grid-template-columns: 1fr 1fr;
 }
 
+/* v2.1: authored X / Y / Z row (Y = visual lift, spec MAP_EDITOR_V2_1_SPEC §1). */
+.mpe-vector-grid--3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.mpe-vector-grid--3 .mpe-field-input .mpe-input--num {
+  padding-left: 5px;
+  padding-right: 14px;
+}
+
+.mpe-authored-lift-note {
+  margin-top: -4px;
+  padding: 5px 7px;
+  border-left: 2px solid #4a3320;
+  background: rgba(29, 23, 16, 0.55);
+  color: var(--mpe-sand);
+  font-size: 8.5px;
+  line-height: 1.6;
+}
+
 .mpe-authored-removed-note {
   padding: 8px 9px;
   border: 1px solid #5a2a20;

@@ -22,7 +22,7 @@
  */
 import { MAP_FORMAT, deepClone, normalizePlacements, withDefaults } from '../schema.js';
 import { buildCollisionBoxes, buildWarnings, resolveEnemySpawns } from '../collision.js';
-import { applyLayoutEdits, normalizeEdits } from '../editable.js';
+import { applyLayoutEdits, detachLiftedLayoutObjects, normalizeEdits } from '../editable.js';
 
 export const FORMAT = MAP_FORMAT;
 
@@ -244,8 +244,10 @@ export function normalize(source) {
   // --------------------------------------------------------- edits overlay (v2)
   // Applied after the layout exists and before the colliders are derived, so moved /
   // removed / duplicated objects and their collision boxes / spawns stay in sync.
+  // v2.1 `y` lifts are only collected here: the entries stay in the layout for the
+  // collision / spawn pass and are detached afterwards (see below).
   const edits = normalizeEdits(parts.edits);
-  applyLayoutEdits(layout, edits, FORMAT);
+  const applied = applyLayoutEdits(layout, edits, FORMAT);
 
   // -------------------------------------------------------------- world metadata
   const playerSpawn = {
@@ -276,6 +278,11 @@ export function normalize(source) {
     x: l.x, z: l.z, name: l.name,
   }));
 
+  // v2.1 lifted objects: detached AFTER the collision boxes / enemy spawns were derived,
+  // so their colliders stay grounded at the authored XZ. The builders skip them and
+  // `src/world/lifted.js` rebuilds them as raised per-instance groups at runtime.
+  const lifted = detachLiftedLayoutObjects(layout, applied.lifted);
+
   // ------------------------------------------------------- builder-consumed parts
   const terrain = withDefaults(parts.terrain, TERRAIN_DEFAULTS);
   const environment = withDefaults(parts.environment, ENVIRONMENT_DEFAULTS);
@@ -300,6 +307,12 @@ export function normalize(source) {
     placements,
     /** Applied map-editor v2 override layer (`edits.json`), empty for the shipped game. */
     edits,
+    /**
+     * v2.1 runtime visual-lift plan (`[{ categoryId, entry, y }]`): those instances are no
+     * longer in `layout` (their grounded colliders were derived before the detach) and the
+     * world builder rebuilds them raised via `src/world/lifted.js`. Empty by default.
+     */
+    lifted,
     layout,
     terrain,
     environment,

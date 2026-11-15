@@ -270,32 +270,34 @@ async function main() {
 
   // ---------------------------------------------------------------- v1 edits
   // Deliberately unordered payload keys prove the server re-serialises entries in the
-  // canonical order (edits target,x,z,ry,s[,removed] / extras target,from,x,z,ry,s).
+  // canonical order (edits target,x,y,z,ry,s[,removed] / extras target,from,x,y,z,ry,s).
+  // `y` (v2.1 height lift) is included on a crate edit and a crate extra; barrels /
+  // hero.truck stay y-less to prove requests that omit it keep working.
   const alphaEditsPayload = {
     version: 1,
     edits: [
-      { target: 'props.crates:3', ry: 0.5, z: -3.5, s: 1.25, x: 1.25 },
+      { target: 'props.crates:3', ry: 0.5, y: 2.5, z: -3.5, s: 1.25, x: 1.25 },
       { target: 'props.barrels:0', z: 6, x: -4, ry: 2.5 }, // barrels: yaw yes, scale no
       { target: 'props.looseCrates:0', removed: true },
-      { target: 'props.lampPosts:2', x: 12, z: -8 }, // move-only tuple category
-      { target: 'hero.truck:0', ry: 0.75 }, // hero truck supports yaw
+      { target: 'props.lampPosts:2', y: -1.5, x: 12, z: -8 }, // move-only tuple category
+      { target: 'hero.truck:0', ry: 0.75 }, // hero truck supports yaw, never height
     ],
     extras: [
-      { target: 'props.crates', ry: 0.25, from: 3, s: 1.5, x: 5, z: 8 },
+      { target: 'props.crates', ry: 0.25, from: 3, y: -2.25, s: 1.5, x: 5, z: 8 },
       { from: 1, target: 'props.looseCrates', x: 2, z: -2, ry: 0, s: 1 },
     ],
   };
   const alphaExpectedEdits = {
     version: 1,
     edits: [
-      { target: 'props.crates:3', x: 1.25, z: -3.5, ry: 0.5, s: 1.25 },
+      { target: 'props.crates:3', x: 1.25, y: 2.5, z: -3.5, ry: 0.5, s: 1.25 },
       { target: 'props.barrels:0', x: -4, z: 6, ry: 2.5 },
       { target: 'props.looseCrates:0', removed: true },
-      { target: 'props.lampPosts:2', x: 12, z: -8 },
+      { target: 'props.lampPosts:2', x: 12, y: -1.5, z: -8 },
       { target: 'hero.truck:0', ry: 0.75 },
     ],
     extras: [
-      { target: 'props.crates', from: 3, x: 5, z: 8, ry: 0.25, s: 1.5 },
+      { target: 'props.crates', from: 3, x: 5, y: -2.25, z: 8, ry: 0.25, s: 1.5 },
       { target: 'props.looseCrates', from: 1, x: 2, z: -2, ry: 0, s: 1 },
     ],
   };
@@ -303,30 +305,31 @@ async function main() {
   const alphaExpectedEditsBytes = Buffer.from(alphaExpectedEditsText, 'utf8');
 
   // ---------------------------------------------------------------- v2 edits
-  // Island categories all support yaw+scale+remove+duplicate; hero.campfire is move-only.
+  // Island categories all support yaw+scale+remove+duplicate+height; hero.campfire is
+  // move-only (no height).
   const betaEditsPayload = {
     version: 1,
     edits: [
-      { target: 'island.flora.jungleTrees:0', s: 2, ry: 1.25, x: 12.5, z: -7.5 },
+      { target: 'island.flora.jungleTrees:0', s: 2, ry: 1.25, y: 6.5, x: 12.5, z: -7.5 },
       { target: 'island.village.huts:0', ry: -0.5, x: 3, z: 4 },
       { target: 'island.shore.canoes:0', removed: true },
       { target: 'reuse.crates:0', ry: 0.25, s: 0.75, x: 0, z: 0 },
     ],
     extras: [
-      { target: 'island.flora.bambooClumps', from: 0, x: -10, z: 4, ry: 0.5, s: 1.25 },
+      { target: 'island.flora.bambooClumps', from: 0, y: 3.75, x: -10, z: 4, ry: 0.5, s: 1.25 },
       { target: 'reuse.crates', from: 1, x: 6, z: -6, ry: 0, s: 1 },
     ],
   };
   const betaExpectedEdits = {
     version: 1,
     edits: [
-      { target: 'island.flora.jungleTrees:0', x: 12.5, z: -7.5, ry: 1.25, s: 2 },
+      { target: 'island.flora.jungleTrees:0', x: 12.5, y: 6.5, z: -7.5, ry: 1.25, s: 2 },
       { target: 'island.village.huts:0', x: 3, z: 4, ry: -0.5 },
       { target: 'island.shore.canoes:0', removed: true },
       { target: 'reuse.crates:0', x: 0, z: 0, ry: 0.25, s: 0.75 },
     ],
     extras: [
-      { target: 'island.flora.bambooClumps', from: 0, x: -10, z: 4, ry: 0.5, s: 1.25 },
+      { target: 'island.flora.bambooClumps', from: 0, x: -10, y: 3.75, z: 4, ry: 0.5, s: 1.25 },
       { target: 'reuse.crates', from: 1, x: 6, z: -6, ry: 0, s: 1 },
     ],
   };
@@ -714,9 +717,9 @@ async function main() {
         `unexpected top-level order/formatting:\n${text.slice(0, 80)}`,
       );
       const editsBlock = text.slice(text.indexOf('"edits"'), text.indexOf('"extras"'));
-      assertFieldOrder(editsBlock, ['"target"', '"x"', '"z"', '"ry"', '"s"']);
+      assertFieldOrder(editsBlock, ['"target"', '"x"', '"y"', '"z"', '"ry"', '"s"']);
       const extrasBlock = text.slice(text.indexOf('"extras"'));
-      assertFieldOrder(extrasBlock, ['"target"', '"from"', '"x"', '"z"', '"ry"', '"s"']);
+      assertFieldOrder(extrasBlock, ['"target"', '"from"', '"x"', '"y"', '"z"', '"ry"', '"s"']);
       // Pure-removal entries carry no transform fields: `{ target, removed }`.
       assert.ok(
         /"target": "props\.looseCrates:0",\s*\n\s*"removed": true/.test(text),
@@ -806,7 +809,7 @@ async function main() {
       ['removal of a hero prop', { edits: [{ target: 'hero.well:0', removed: true }] }, 'INVALID_EDITS', 'removed'],
       ['yaw on a move-only hero prop', { edits: [{ target: 'hero.well:0', ry: 1 }] }, 'INVALID_EDITS', 'ry'],
       // ----------------------------------------------------- field shapes
-      ['unknown edit field', { edits: [{ target: 'props.crates:0', x: 0, z: 0, y: 1 }] }, 'INVALID_EDITS', 'y'],
+      ['unknown edit field', { edits: [{ target: 'props.crates:0', x: 0, z: 0, height: 1 }] }, 'INVALID_EDITS', 'height'],
       ['edit with no fields', { edits: [{ target: 'props.crates:0' }] }, 'INVALID_EDITS', null],
       ['edit that is not an object', { edits: [[]] }, 'INVALID_EDITS', null],
       ['x above +500', { edits: [{ target: 'props.crates:0', x: 500.001, z: 0 }] }, 'INVALID_EDITS', 'x'],
@@ -836,7 +839,7 @@ async function main() {
         'INVALID_EXTRAS',
         'ry',
       ],
-      ['extras unknown field', { extras: [{ target: 'props.crates', from: 0, x: 0, z: 0, y: 1 }] }, 'INVALID_EXTRAS', 'y'],
+      ['extras unknown field', { extras: [{ target: 'props.crates', from: 0, x: 0, z: 0, height: 1 }] }, 'INVALID_EXTRAS', 'height'],
       // ----------------------------------------------------- body shape
       ['edits not an array', { edits: 'nope' }, 'BAD_EDITS', undefined],
       [
@@ -1074,7 +1077,159 @@ async function main() {
     });
 
     /* --------------------------------------------------------------- */
-    section('[9] configuration');
+    section('[9] v2.1 edits y (height) field');
+    /* --------------------------------------------------------------- */
+
+    // y = visual height lift in metres, range [-20, 200], only for `supports.height`
+    // categories (all array categories; never hero.*). Serialised between x and z.
+    const yPayload = {
+      version: 1,
+      edits: [
+        { target: 'props.crates:0', y: -20 },
+        { target: 'props.crates:1', y: 200 },
+        { target: 'props.lampPosts:0', z: 2, y: 12.5, x: 1 },
+      ],
+      extras: [{ target: 'props.crates', from: 2, x: 4, y: -2.5, z: 5 }],
+    };
+    const yExpected = {
+      version: 1,
+      edits: [
+        { target: 'props.crates:0', y: -20 },
+        { target: 'props.crates:1', y: 200 },
+        { target: 'props.lampPosts:0', x: 1, y: 12.5, z: 2 },
+      ],
+      extras: [{ target: 'props.crates', from: 2, x: 4, y: -2.5, z: 5 }],
+    };
+    const yExpectedText = `${JSON.stringify(yExpected, null, 2)}\n`;
+
+    await check('PUT edits accepts y at both range boundaries (v1 edit + extra) → exact bytes', async () => {
+      const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: yPayload });
+      assertStatus(response, 200, 'PUT edits with y');
+      assert.equal(response.json.count, 3);
+      assert.equal(response.json.extras, 1);
+      const actual = await fsp.readFile(alphaEditsFile, 'utf8');
+      assert.equal(actual, yExpectedText, `unexpected y serialisation:\n${actual}`);
+      // Per-entry key order: edit target,x,y,z...; extra target,from,x,y,z,...
+      const editEntry = actual.slice(actual.indexOf('"target": "props.lampPosts:0"'));
+      assertFieldOrder(editEntry, ['"target"', '"x"', '"y"', '"z"']);
+      const extraEntry = actual.slice(actual.indexOf('"target": "props.crates",'));
+      assertFieldOrder(extraEntry, ['"target"', '"from"', '"x"', '"y"', '"z"']);
+    });
+
+    await check('GET round-trips stored y values as-is', async () => {
+      const response = await request(ALPHA_EDITS_PATH);
+      assertStatus(response, 200, 'GET edits with y');
+      assert.deepEqual(response.json.edits, yExpected.edits);
+      assert.deepEqual(response.json.extras, yExpected.extras);
+    });
+
+    await check('PUT edits without y writes no y field (backwards compatible)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: 'props.crates:4', x: 1, z: 2 }] },
+      });
+      assertStatus(response, 200, 'PUT edits without y');
+      const text = await fsp.readFile(alphaEditsFile, 'utf8');
+      assert.ok(!text.includes('"y":'), `y must only be written when provided:\n${text}`);
+      const roundTrip = await request(ALPHA_EDITS_PATH);
+      assert.deepEqual(roundTrip.json.edits, [{ target: 'props.crates:4', x: 1, z: 2 }]);
+    });
+
+    await check('PUT edits accepts a y-only patch and round-trips it (canonical bytes)', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: 'props.crates:5', y: 4.5 }] },
+      });
+      assertStatus(response, 200, 'PUT y-only edit');
+      const expected = `${JSON.stringify({ version: 1, edits: [{ target: 'props.crates:5', y: 4.5 }], extras: [] }, null, 2)}\n`;
+      assert.equal(await fsp.readFile(alphaEditsFile, 'utf8'), expected);
+      const roundTrip = await request(ALPHA_EDITS_PATH);
+      assert.deepEqual(roundTrip.json.edits, [{ target: 'props.crates:5', y: 4.5 }]);
+    });
+
+    await check('PUT edits accepts y combined with removed:false', async () => {
+      const response = await request(ALPHA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: 'props.crates:2', x: 0, y: 1.5, z: 0, removed: false }] },
+      });
+      assertStatus(response, 200, 'PUT edits y + removed:false');
+      const written = await readJsonFile(alphaEditsFile);
+      assert.deepEqual(written.edits, [{ target: 'props.crates:2', x: 0, y: 1.5, z: 0, removed: false }]);
+    });
+
+    const alphaEditsTextAfterYValid = await fsp.readFile(alphaEditsFile, 'utf8');
+
+    const invalidYPayloads = [
+      ['y on a hero prop (well)', { edits: [{ target: 'hero.well:0', y: 1 }] }, 'INVALID_EDITS', 'y'],
+      ['y on a yaw-capable hero prop (truck)', { edits: [{ target: 'hero.truck:0', y: 1 }] }, 'INVALID_EDITS', 'y'],
+      ['y on the flagpole array', { edits: [{ target: 'hero.flagpoles:0', y: 1 }] }, 'INVALID_EDITS', 'y'],
+      ['y below -20', { edits: [{ target: 'props.crates:0', y: -21 }] }, 'INVALID_EDITS', 'y'],
+      ['y above +200', { edits: [{ target: 'props.crates:0', y: 201 }] }, 'INVALID_EDITS', 'y'],
+      ['y as a string', { edits: [{ target: 'props.crates:0', y: '2' }] }, 'INVALID_EDITS', 'y'],
+      ['y as null', { edits: [{ target: 'props.crates:0', y: null }] }, 'INVALID_EDITS', 'y'],
+      [
+        'y combined with removed:true',
+        { edits: [{ target: 'props.crates:2', removed: true, y: 1 }] },
+        'INVALID_EDITS',
+        'y',
+        /cannot be combined with removed/,
+      ],
+      ['y on a duplicate-unsupported hero extra', { extras: [{ target: 'hero.well', from: 0, x: 0, y: 1, z: 0 }] }, 'INVALID_EXTRAS', 'y'],
+    ];
+
+    for (const [name, payload, expectedCode, expectedField, messageRe] of invalidYPayloads) {
+      await check(`PUT edits rejects ${name}`, async () => {
+        const response = await request(ALPHA_EDITS_PATH, { method: 'PUT', body: payload });
+        assertStatus(response, 400, `PUT edits ${name}`);
+        assertErrorBody(response, expectedCode);
+        assertIssuesInclude(response, expectedField);
+        if (messageRe) {
+          assert.ok(
+            response.json.issues.some((issue) => issue && messageRe.test(issue.message)),
+            `expected an issue matching ${messageRe} — ${response.text}`,
+          );
+        }
+      });
+    }
+
+    await check('failed y PUTs left the edits file byte-identical', async () => {
+      assert.equal(await fsp.readFile(alphaEditsFile, 'utf8'), alphaEditsTextAfterYValid);
+    });
+
+    await check('PUT island edits accepts y on an island edit and an extra', async () => {
+      const response = await request(BETA_EDITS_PATH, {
+        method: 'PUT',
+        body: {
+          version: 1,
+          edits: [
+            { target: 'island.flora.jungleTrees:1', y: 2.5 },
+            { target: 'reuse.lowWalls:0', y: -3 },
+          ],
+          extras: [{ target: 'island.village.fences', from: 1, x: 0, y: 1.5, z: 0 }],
+        },
+      });
+      assertStatus(response, 200, 'PUT island edits with y');
+      const roundTrip = await request(BETA_EDITS_PATH);
+      assertStatus(roundTrip, 200, 'GET island edits with y');
+      assert.deepEqual(roundTrip.json.edits, [
+        { target: 'island.flora.jungleTrees:1', y: 2.5 },
+        { target: 'reuse.lowWalls:0', y: -3 },
+      ]);
+      assert.deepEqual(roundTrip.json.extras, [{ target: 'island.village.fences', from: 1, x: 0, y: 1.5, z: 0 }]);
+    });
+
+    await check('PUT island edits rejects y on the v2 hero campfire', async () => {
+      const response = await request(BETA_EDITS_PATH, {
+        method: 'PUT',
+        body: { edits: [{ target: 'hero.campfire:0', y: 1 }] },
+      });
+      assertStatus(response, 400, 'PUT island hero y');
+      assertErrorBody(response, 'INVALID_EDITS');
+      assertIssuesInclude(response, 'y');
+    });
+
+    /* --------------------------------------------------------------- */
+    section('[10] configuration');
     /* --------------------------------------------------------------- */
 
     await check('MAP_EDITOR_MAPS_ROOT overrides the default maps root', async () => {

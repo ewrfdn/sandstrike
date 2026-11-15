@@ -9,7 +9,7 @@ A self-contained Three.js first-person shooter. A 15-wave campaign in a compact,
 ```
 node serve.mjs         # game: http://127.0.0.1:8080
 npm run dev:tools      # dev viewers + editor API: http://127.0.0.1:5199/
-npm run qa:editor-api  # map editor server API test (Node): placements + edits
+npm run qa:editor-api  # map editor server API test (Node): placements + edits (incl. y)
 ```
 
 Open in Chrome. Use `?dev=1` for debug hooks. The game does not use Vite/Webpack — everything is native ES modules; the only Vite + React app is the separate `dev_tools/ui/` viewer, which the shipping game never imports.
@@ -58,12 +58,12 @@ shared `weapon.setTrigger / setAiming / startReload` (called on edges only, so m
 and pad can coexist). Pads are hot-pluggable; disconnecting one auto-pauses a run.
 `?gamepad=0` disables the layer for regression testing.
 
-### Map editor milestone additions (v1: `dev_tools/MAP_EDITOR_SPEC.md`, v2: `dev_tools/MAP_EDITOR_V2_SPEC.md`)
+### Map editor milestone additions (v1: `dev_tools/MAP_EDITOR_SPEC.md`, v2: `dev_tools/MAP_EDITOR_V2_SPEC.md`, v2.1: `dev_tools/MAP_EDITOR_V2_1_SPEC.md`)
 
 | Owner | Files |
 |---|---|
-| Lead | `dev_tools/MAP_EDITOR_SPEC.md`, `dev_tools/MAP_EDITOR_V2_SPEC.md`, `dev_tools/README.md`, `package.json`, `README.md`, `TEAM_SPEC.md` |
-| map-data | `src/world/placements.js`, `src/world/index.js`, `src/world/data/**` (incl. `editable.js`), `src/config/maps/**/{map.json,placements.json,edits.json}`, `scripts/world-check.mjs` |
+| Lead | `dev_tools/MAP_EDITOR_SPEC.md`, `dev_tools/MAP_EDITOR_V2_SPEC.md`, `dev_tools/MAP_EDITOR_V2_1_SPEC.md`, `dev_tools/README.md`, `package.json`, `README.md`, `TEAM_SPEC.md` |
+| map-data | `src/world/placements.js`, `src/world/lifted.js`, `src/world/index.js`, `src/world/data/**` (incl. `editable.js`), `src/config/maps/**/{map.json,placements.json,edits.json}`, `scripts/world-check.mjs` |
 | editor-server | `dev_tools/server/**`, `dev_tools/ui/vite.config.mjs`, `scripts/map-editor-api-test.mjs` |
 | editor-ui | `dev_tools/ui/src/stage/{map-editor-stage.js,authored-layer.js}`, `dev_tools/ui/src/components/MapEditor.*`, `dev_tools/ui/src/api/editor-client.js`, `dev_tools/ui/src/{App.jsx,components/MapViewer.*,stage/map-stage.js}` |
 | docs-writer | `README.md`, `dev_tools/README.md`, `src/config/maps/README.md`, `TEAM_SPEC.md`, `ISLAND_ASSETS.md`, `MODELS.md` |
@@ -71,14 +71,22 @@ and pad can coexist). Pads are hot-pluggable; disconnecting one auto-pauses a ru
 Map-editor edits are **memory-only until SAVE**; the editor may write exactly two files —
 `src/config/maps/<id>/placements.json` (placed props, visual-only, no collision) and
 `src/config/maps/<id>/edits.json` (v2 override layer for original map objects: move / yaw / scale /
-remove / duplicate) — through the loopback-only editor API (`GET/PUT /api/editor/maps/:id/placements`
-and `.../edits`, mounted same-origin by Vite or run standalone on `:5280`). `edits.json` is applied by
-the data adapters after layout construction and **before** collision / enemy-spawn derivation, so
-colliders follow edited objects; the authoring `props.json` / `architecture.json` are never rewritten.
-Read-only exceptions: terrain / sky / decals, v1 procedural structures, island ground cover; no
-undo / multi-select. QA must point `MAP_EDITOR_MAPS_ROOT` at a `.scratch/` sandbox so real map data is
-never modified (`qa:devtools` covers authored save / round-trip; `qa:editor-api` covers both API
-surfaces, 119 checks).
+remove / duplicate, plus v2.1 optional `y` visual lift) — through the loopback-only editor API
+(`GET/PUT /api/editor/maps/:id/placements` and `.../edits`, mounted same-origin by Vite or run
+standalone on `:5280`). `edits.json` XZ/yaw/scale overrides are applied by the data adapters after
+layout construction and **before** collision / enemy-spawn derivation, so colliders follow edited
+objects; v2.1 `y` is a **pure visual lift**: `applyLayoutEdits()` returns `{ layout, lifted }`, the
+adapters derive colliders/spawns with the entry still grounded, then `detachLiftedLayoutObjects()`
+moves it to `data.lifted` and `src/world/lifted.js` rebuilds it as a raised per-instance Group
+(`world.liftedCount / liftedGroups`) — no floating colliders, no spawn changes. `y` is only allowed
+on `supports.height` categories (array categories, never `hero.*`), range [-20, 200], and never
+combined with `removed:true`; load-time validation checks the base layout on the **pristine** data
+and the user overlay separately (`validateEditsForFormat` / `validateMapEdits`). The authoring
+`props.json` / `architecture.json` are never rewritten. Read-only exceptions: terrain / sky / decals,
+v1 procedural structures, island ground cover; no undo / multi-select. QA must point
+`MAP_EDITOR_MAPS_ROOT` at a `.scratch/` sandbox so real map data is never modified (`qa:devtools`
+covers authored save / round-trip, Y lift and Ctrl+D; `qa:editor-api` covers both API surfaces,
+136 checks).
 
 
 ## Shared modules (Lead-owned, stable)
