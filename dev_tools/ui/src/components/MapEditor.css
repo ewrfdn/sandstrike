@@ -1074,3 +1074,68 @@
 .mpe-placed::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---------------------------------------------------------------------------
+ * Drag & drop placement: library item -> viewport ground point.
+ * ------------------------------------------------------------------------- */
+.mpe-lib-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 2px 5px;
+  color: var(--mpe-faint);
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.mpe-model[draggable='true'] {
+  cursor: grab;
+}
+
+.mpe-model[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.mpe-stage.is-drop-target {
+  outline: 2px dashed var(--mpe-hot);
+  outline-offset: -4px;
+}
+
+.mpe-drop-hint {
+  pointer-events: none;
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--mpe-hot);
+  background: rgba(10, 8, 6, 0.86);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: var(--mpe-ink);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.mpe-drop-hint-icon {
+  color: var(--mpe-hot);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mpe-drop-hint-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mpe-drop-hint-text b {
+  color: var(--mpe-sand);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}

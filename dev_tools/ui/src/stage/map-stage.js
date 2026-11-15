@@ -100,6 +100,11 @@ function isTypingTarget(target) {
  *        returning `true` swallows the gesture before the free-fly camera starts;
  *        move/up are always forwarded to the hooks first. Omit the whole object
  *        to keep the viewer behaviour byte-for-byte identical.
+ * @param {{distanceFactor?:number, pitch?:number, maxDistance?:number}|null} [options.overview]
+ *        Optional "map overview" camera preset used on load and by R / resetCamera():
+ *        a 45° top-down view from behind the map centre, framed from `world.mapBounds`.
+ *        The map editor passes this so it opens on a tilted overview; the viewer omits
+ *        it and keeps spawning at the player's eyes.
  * @param {(progress:number, label:string)=>void} [options.onProgress] world build progress 0..1
  * @param {(state:object)=>void} [options.onFrame] throttled (~5 Hz) camera/render stats
  * @param {(error:Error)=>void} [options.onError] world build / render loop failures
@@ -110,6 +115,7 @@ export function createMapStage({
   quality = 'high',
   worldOptions = null,
   interaction = null,
+  overview = null,
   onProgress,
   onFrame,
   onError,
@@ -235,6 +241,32 @@ export function createMapStage({
 
   /** Point the free-fly camera at the current world spawn (player eye height). */
   function resetCamera() {
+    // Map editor: open (and R-reset) on a 45° overview framed from the map bounds.
+    // Camera sits `d` behind the centre on +Z and `d` above it → looking at the
+    // centre is exactly 45° down, with the whole playable footprint in frame.
+    if (overview && world) {
+      const bounds = world.mapBounds || { minX: -33, maxX: 33, minZ: -33, maxZ: 33 };
+      const minX = finite(bounds.minX, -33);
+      const maxX = finite(bounds.maxX, 33);
+      const minZ = finite(bounds.minZ, -33);
+      const maxZ = finite(bounds.maxZ, 33);
+      const centerX = (minX + maxX) / 2;
+      const centerZ = (minZ + maxZ) / 2;
+      const span = Math.max(Math.abs(maxX - minX), Math.abs(maxZ - minZ), 24);
+      const factor = finite(overview.distanceFactor, 0.5);
+      const maxDistance = finite(overview.maxDistance, 160);
+      const distance = clamp(span * factor, 14, maxDistance);
+      let ground = 0;
+      if (typeof world.groundHeight === 'function') {
+        const height = world.groundHeight(centerX, centerZ);
+        if (Number.isFinite(height)) ground = height;
+      }
+      camera.position.set(centerX, ground + distance, centerZ + distance);
+      yaw = 0;
+      pitch = finite(overview.pitch, -Math.PI / 4);
+      applyCameraRotation();
+      return;
+    }
     const spawn = (world && world.playerSpawn) || { x: 0, y: 0, z: 0, yaw: 0 };
     camera.position.set(
       finite(spawn.x, 0),

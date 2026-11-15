@@ -519,19 +519,62 @@ export function createMapEditorStage({
     return { x: 0, z: 0 };
   }
 
+  /**
+   * Ground point under an arbitrary screen position (drag-and-drop from the model
+   * library): raycast the terrain / collidable geometry, then fall back to the
+   * camera-centre point. Client coordinates come straight from a drop event.
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {{x:number, z:number}}
+   */
+  function groundPointAtScreen(clientX, clientY) {
+    const camera = mapStage ? mapStage.debug.camera : null;
+    if (!camera) return cameraGroundPoint();
+    const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : null;
+    const width = rect ? rect.width : canvas.clientWidth || 1;
+    const height = rect ? rect.height : canvas.clientHeight || 1;
+    if (!(width > 0) || !(height > 0)) return cameraGroundPoint();
+    const left = rect ? rect.left : 0;
+    const top = rect ? rect.top : 0;
+    pointerNdc.set(((clientX - left) / width) * 2 - 1, -(((clientY - top) / height) * 2 - 1));
+    raycaster.setFromCamera(pointerNdc, camera);
+    const current = world();
+    const ctx = worldCtx();
+    if (ctx && ctx.ground && ctx.ground.isObject3D) {
+      const hit = raycaster.intersectObject(ctx.ground, false)[0];
+      if (hit && hit.point) return { x: hit.point.x, z: hit.point.z };
+    }
+    if (current && Array.isArray(current.collideMeshes) && current.collideMeshes.length) {
+      let hit = null;
+      try {
+        hit = raycaster.intersectObjects(current.collideMeshes, true)[0];
+      } catch (error) {
+        hit = null;
+      }
+      if (hit && hit.point) return { x: hit.point.x, z: hit.point.z };
+    }
+    scratchPlane.setFromNormalAndCoplanarPoint(scratchVec.set(0, 1, 0), scratchVec2.set(0, 0, 0));
+    const planeHit = raycaster.ray.intersectPlane(scratchPlane, new THREE.Vector3());
+    if (planeHit) return { x: planeHit.x, z: planeHit.z };
+    return cameraGroundPoint();
+  }
+
   // -------------------------------------------------------------------------
   // Public placement operations
   // -------------------------------------------------------------------------
   /**
-   * Add a placement in front of the camera (ground-snapped, yaw 0, scale 1) and
-   * select it. Returns a copy of the new placement (`{model,x,y,z,ry,s}`).
+   * Add a placement (ground-snapped, yaw 0, scale 1) and select it.
+   * Without `point` it lands where the camera crosshair hits the ground; the
+   * library drag-and-drop path passes the drop point explicitly.
+   * Returns a copy of the new placement (`{model,x,y,z,ry,s}`).
    * @param {string} [modelId] placeable model id (defaults to the first catalog entry)
+   * @param {{x:number,z:number}|null} [point] optional ground point in world metres
    */
-  function addPlacement(modelId) {
+  function addPlacement(modelId, point = null) {
     if (disposed || !ready) throw new Error('[map-editor] stage is not ready');
     const resolvedId = modelById.has(modelId) ? modelId : models.length ? models[0].id : null;
     if (!resolvedId) throw new Error('[map-editor] no placeable models available');
-    const ground = cameraGroundPoint();
+    const ground = point && Number.isFinite(point.x) && Number.isFinite(point.z) ? point : cameraGroundPoint();
     const x = round(clamp(ground.x, PLACEMENT_MIN, PLACEMENT_MAX), ROUND_POSITION);
     const z = round(clamp(ground.z, PLACEMENT_MIN, PLACEMENT_MAX), ROUND_POSITION);
     const placement = {
@@ -551,6 +594,18 @@ export function createMapEditorStage({
     notifySelection();
     schedulePlacementsChange();
     return serverShape(placement);
+  }
+
+  /**
+   * Drag-and-drop entry point: place a model on the ground under a screen point
+   * (the model library uses HTML5 drag & drop onto the viewport).
+   * @param {string} modelId
+   * @param {number} clientX viewport-relative drop x (client px)
+   * @param {number} clientY viewport-relative drop y (client px)
+   * @returns {{model:string,x:number,y:number,z:number,ry:number,s:number}}
+   */
+  function addPlacementAtScreen(modelId, clientX, clientY) {
+    return addPlacement(modelId, groundPointAtScreen(clientX, clientY));
   }
 
   /**
@@ -929,6 +984,9 @@ export function createMapEditorStage({
         quality,
         worldOptions: { skipPlacements: true },
         interaction,
+        // Open (and R-reset) on a 45° overview of the whole map instead of the
+        // player's eye-level spawn; editors start by looking at the layout.
+        overview: { distanceFactor: 0.5, maxDistance: 160 },
         onProgress: (progress, label) => reportProgress(progress, label),
         onFrame: () => reportStatus(),
         onError: (error) => {
@@ -1098,6 +1156,7 @@ export function createMapEditorStage({
     },
     state,
     addPlacement,
+    addPlacementAtScreen,
     updatePlacement,
     movePlacement,
     removePlacement,

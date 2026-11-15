@@ -134,6 +134,11 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
+  // Drag & drop from the model library into the viewport (adds at the drop point).
+  const [dragModelId, setDragModelId] = useState(null);
+  const [dropActive, setDropActive] = useState(false);
+  const dragModelRef = useRef(null);
+  const statusRef = useRef(null);
 
   const selectedPlacement = selectedIndex !== null ? placements[selectedIndex] || null : null;
   const dirty = Boolean(status && status.dirty) || false;
@@ -175,6 +180,7 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
         },
         onStatus: (snapshot) => {
           if (!aliveRef.current) return;
+          statusRef.current = snapshot;
           setStatus(snapshot);
           if (snapshot.ready && !snapshot.loading) setProgress(null);
         },
@@ -287,6 +293,58 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const selectPlacement = useCallback((index) => {
     stageRef.current?.select(index);
   }, []);
+
+  // -------------------------------------------------------------------------
+  // Drag & drop: library item -> viewport ground point (adds + selects there).
+  // -------------------------------------------------------------------------
+  const startLibraryDrag = useCallback((event, modelId) => {
+    if (!modelId) return;
+    dragModelRef.current = modelId;
+    setDragModelId(modelId);
+    try {
+      event.dataTransfer.setData('application/x-sandstrike-model', modelId);
+      event.dataTransfer.setData('text/plain', modelId);
+      event.dataTransfer.effectAllowed = 'copy';
+    } catch (_) {
+      /* older browsers may not allow custom types; the ref fallback still works */
+    }
+  }, []);
+
+  const endLibraryDrag = useCallback(() => {
+    dragModelRef.current = null;
+    setDragModelId(null);
+    setDropActive(false);
+  }, []);
+
+  const handleStageDragOver = useCallback((event) => {
+    if (!dragModelRef.current || !statusRef.current?.ready) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    setDropActive((value) => (value ? value : true));
+  }, []);
+
+  const handleStageDragLeave = useCallback((event) => {
+    const next = event.relatedTarget;
+    if (next && event.currentTarget && event.currentTarget.contains(next)) return;
+    setDropActive(false);
+  }, []);
+
+  const handleStageDrop = useCallback((event) => {
+    const modelId = dragModelRef.current
+      || event.dataTransfer.getData('application/x-sandstrike-model')
+      || event.dataTransfer.getData('text/plain');
+    if (!modelId) return;
+    event.preventDefault();
+    endLibraryDrag();
+    const stage = stageRef.current;
+    if (!stage) return;
+    try {
+      stage.addPlacementAtScreen(modelId, event.clientX, event.clientY);
+      setToast(null);
+    } catch (error) {
+      setToast({ kind: 'err', text: `DROP FAILED — ${messageOf(error)}` });
+    }
+  }, [endLibraryDrag]);
 
   const removePlacement = useCallback((index) => {
     const stage = stageRef.current;
@@ -430,6 +488,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
               aria-label="Search placeable models"
               onChange={(event) => setQuery(event.target.value)}
             />
+            <div className="mpe-lib-hint">
+              <span>点击放置 / CLICK</span>
+              <span>拖拽到场景落点 / DRAG &amp; DROP</span>
+            </div>
             <div className="mpe-chips" role="group" aria-label="Model groups">
               <button
                 type="button"
@@ -461,8 +523,14 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                       type="button"
                       className="mpe-model"
                       data-model={model.id}
-                      title={`${model.label || model.id} · ${model.group} — click to place at the camera crosshair`}
-                      onClick={() => addModel(model.id)}
+                      title={`${model.label || model.id} · ${model.group} — click to place at the camera crosshair, or drag it into the scene`}
+                      draggable={Boolean(snapshot.ready)}
+                      onDragStart={(event) => startLibraryDrag(event, model.id)}
+                      onDragEnd={endLibraryDrag}
+                      onClick={() => {
+                        if (dragModelRef.current) return;
+                        addModel(model.id);
+                      }}
                       disabled={!snapshot.ready}
                     >
                       <span className="mpe-model-name">{model.label || model.id}</span>
@@ -483,9 +551,9 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
             </div>
             {placementCount === 0 ? (
               <div className="mpe-empty mpe-empty--placed">
-                EMPTY — 点击上方模型库放置第一个物体
+                EMPTY — 点击或拖拽上方模型到场景放置第一个物体
                 <br />
-                Click a model above to place it in front of the camera.
+                Click a model above, or drag it into the scene to place it.
               </div>
             ) : (
               <ul className="mpe-placed">
@@ -556,9 +624,24 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
         {/* ---------------------------------------------------------------- */}
         {/* Center: canvas + overlays                                         */}
         {/* ---------------------------------------------------------------- */}
-        <div className="mpe-stage">
+        <div
+          className={`mpe-stage${dropActive ? ' is-drop-target' : ''}`}
+          onDragOver={handleStageDragOver}
+          onDragLeave={handleStageDragLeave}
+          onDrop={handleStageDrop}
+        >
           <canvas ref={canvasRef} className="mpe-canvas" aria-label="Map editor viewport" />
           <div className="mpe-cross" aria-hidden="true" />
+
+          {dragModelId ? (
+            <div className="mpe-drop-hint" data-testid="editor-drop-hint">
+              <span className="mpe-drop-hint-icon" aria-hidden="true">＋</span>
+              <span className="mpe-drop-hint-text">
+                松开鼠标放置 · DROP TO PLACE
+                <b>{labelOf(dragModelId)}</b>
+              </span>
+            </div>
+          ) : null}
 
           {progress && !bootFailed ? (
             <div className="mpe-progress" role="status" aria-live="polite">
