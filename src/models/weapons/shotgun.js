@@ -1,31 +1,44 @@
 /**
- * SG-12 pump shotgun — first-person weapon module (multi-weapon pass).
+ * SG-12 tactical pump shotgun — Benelli M4 / M1014-inspired first-person weapon module.
  *
  * Same contract as `vxr7.js` (CONTRACT §5):
  *   createMaterials()                    procedural textures/materials + glove set
- *   buildWeapon({ mats, muzzleLight })   bare shotgun with the `pump` group
- *   buildHands({ mats })                 gloved hands + forearms (hands.js)
+ *   buildWeapon({ mats, muzzleLight })   bare tactical shotgun with `pump` group
+ *   buildHands({ mats })                 armored hands + forearms (hands.js)
  *
  * Weapon space = held frame: muzzle points -Z, +Y up, +X right; root children
  * use raw held-frame units (runtime applies the 0.62 heldScale).
  *
- * The pump/forend is its own `pump` group parented at the root origin, so the
- * runtime can slide `pump.position.z` for the pump animation.  Everything else
- * (receiver, barrel + vent rib, tube magazine, walnut stock, trigger group,
- * side-saddle shells, sling) stays static.
+ * Architecture sculpted after the tactical M4 / M1014 reference silhouette:
+ *   - Matte parkerized heavy cylindrical barrel (no vent rib) with deep hollow bore
+ *   - Low-profile protected winged ramp front sight with center blade & tritium dot
+ *   - Under-barrel magazine tube, knurled retainer nut, barrel clamp & front sling plate
+ *   - Contoured ribbed polymer pump forend (`pump` group, slides +Z cleanly across
+ *     the exposed magazine tube gap with concealed dual steel action bars)
+ *   - Sleek low-profile chamfered receiver with 32° sloped rear transition, left-side
+ *     pins & micro serial etch, right-side ejection port / bolt carrier / tactical
+ *     knurled charging handle / bolt release, and underside loading port + lifter
+ *   - Swept winged rear ghost-ring tactical sight (hollow aperture level with front post)
+ *   - Compact rounded trigger guard, matte steel curved trigger, cross-bolt safety
+ *   - Ergonomic 21°-swept horizontal-ribbed tactical pistol grip with curved beavertail
+ *   - Collapsible/telescoping skeletonized tactical stock: 12.2° sloped cylindrical
+ *     buffer tube, telescoping outer sleeve + push-button lock boss, sleek curved-belly
+ *     wedge cheek rest, open rear sling/lightening window, and thick canted rubber pad
  *
  * Handles returned by buildWeapon() — all null-safe for WeaponSystem:
- *   root, flashGroup, flashMats, muzzleLocal (0, 0, -0.92), magazine:null,
+ *   root, flashGroup, flashMats, muzzleLocal (0, 0.02, -0.88), magazine:null,
  *   spareMagazine:null, bolt:null, charging:null, trigger, reticle:null,
  *   sightLocal (ghost-ring aperture), barrels:null, pump, rocket:null
  */
 import * as THREE from 'three';
 import {
-  add, boltRow, box, CZ, HEXBOLT, OCT, PROF, PROF_HOLE, RING, rounded, sphere, TUBE,
-  canvasTexture, createFlashRig, createGloveMaterials, makeCanvasTexture, makeFlashTexture,
-  makeLabelTexture, makeMetalTexture, makePolymerTexture, makeWoodTexture,
+  add, box, cyl, CZ, HEXBOLT, PROF, PROF_HOLE, RING, rounded,
+  canvasTexture, createFlashRig, createGloveMaterials, makeFlashTexture, makePolymerTexture,
 } from './artkit.js';
 import { buildGlovedHands } from './hands.js';
+import {
+  createAlloyMaterial, createMetalMaterial, createSoftPbr, createSteelPbr, dressSoft,
+} from './pbr-detail.js';
 
 /** Catalog / model-viewer metadata (CONTRACT §5). */
 export const meta = {
@@ -40,113 +53,193 @@ export const meta = {
 };
 
 // ---------------------------------------------------------------------------
-// Materials
+// Local geometry helper: smooth multi-segment beveled polymer extrusion
+// ---------------------------------------------------------------------------
+
+/**
+ * Smoothly beveled side-profile extrusion for injection-molded polymer & rubber
+ * furniture (cheek rest, contoured forend, tactical pistol grip, recoil buttpad).
+ * Rescales extruded UVs into consistent millimeter density so fine micro-stipple
+ * never stretches into coarse blotches.
+ */
+function smoothProf(pts, width, mat, bevel = 0.008, bevelSegments = 3, uvScale = 3.5) {
+  const bevelSize = Math.max(0.0018, Math.min(bevel, width * 0.36));
+  const shape = new THREE.Shape();
+  pts.forEach(([z, y], i) => {
+    if (i === 0) shape.moveTo(-z, y);
+    else shape.lineTo(-z, y);
+  });
+  shape.closePath();
+  const depth = Math.max(0.004, width - 2 * bevelSize);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevelSize,
+    bevelSize,
+    bevelSegments,
+    curveSegments: 2,
+  });
+  geo.translate(0, 0, -depth / 2);
+  geo.rotateY(Math.PI / 2);
+  const uv = geo.attributes.uv;
+  if (uv) {
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * uvScale, uv.getY(i) * uvScale);
+    }
+    uv.needsUpdate = true;
+  }
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, mat);
+}
+
+// ---------------------------------------------------------------------------
+// Subtle laser-etched receiver serial strip (low-contrast satin silver)
+// ---------------------------------------------------------------------------
+
+function makeSerialEtchTexture(text = 'SG-12 // 12GA 3" MAG', serial = 'SN 1014-8842') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 512, 96);
+  ctx.fillStyle = 'rgba(206, 214, 222, 0.48)';
+  ctx.font = '600 28px "Consolas", "Segoe UI", monospace';
+  ctx.fillText(text, 10, 38);
+  ctx.fillStyle = 'rgba(188, 198, 208, 0.38)';
+  ctx.font = '500 24px "Consolas", "Segoe UI", monospace';
+  ctx.fillText(serial, 10, 76);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function makeMicroDotsTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 32;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 256, 32);
+  ctx.fillStyle = 'rgba(208, 216, 224, 0.50)';
+  ctx.font = '700 19px "Consolas", monospace';
+  ctx.fillText('M1014-04471', 8, 23);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// Materials — cool-slate military parkerized gunmetal & matte tactical polymer
 // ---------------------------------------------------------------------------
 
 /** Every material (and procedural texture) needed by the shotgun and gloves. */
 export function createMaterials() {
-  const steelMap = canvasTexture(makeMetalTexture({ base: '#565c60' }), { repeatX: 5, repeatY: 3 });
-  const polymerMap = canvasTexture(makePolymerTexture({ base: '#3c4144' }), { repeatX: 3, repeatY: 3 });
-  const woodMap = canvasTexture(makeWoodTexture({ base: '#6b4425' }), { repeatX: 2, repeatY: 2 });
-  const canvasMap = canvasTexture(makeCanvasTexture({ base: '#5b5b43' }), { repeatX: 3, repeatY: 2 });
+  const steelPbr = createSteelPbr({ seed: 7401, repeatX: 3, repeatY: 2, base: '#d0d7df', roughPeak: 0.54 });
+  const softPbr = createSoftPbr({ seed: 7402, repeatX: 8, repeatY: 8, stipple: 0.55, normalScale: 0.06 });
+  const polymerMap = canvasTexture(makePolymerTexture({ base: '#252b31', speckles: 4800 }), { repeatX: 6, repeatY: 6 });
 
-  const matBarrel = new THREE.MeshStandardMaterial({
-    color: 0x5a646b, map: steelMap, metalness: 0.72, roughness: 0.34, envMapIntensity: 0.7,
+  // Matte-satin parkerized cold-forged barrel & magazine tube steel (cool slate)
+  const matBarrel = createMetalMaterial(steelPbr, {
+    tint: 0x3b4249, metalness: 0.78, roughness: 0.54, clearcoat: 0.03, clearcoatRoughness: 0.42,
+    envMapIntensity: 0.72, normalScale: 0.06, edgeWear: 0.14, bareColor: 0x707a84, heatTint: 0.03, roughMin: 0.32,
   });
-  const matSteel = new THREE.MeshStandardMaterial({
-    color: 0x9ba3a8, map: steelMap, metalness: 0.55, roughness: 0.42, envMapIntensity: 0.6,
+  // Matte manganese-phosphate / Type-III anodized receiver, sights, buffer tube & clamp
+  const matSteelDark = createMetalMaterial(steelPbr, {
+    tint: 0x414850, metalness: 0.68, roughness: 0.60, clearcoat: 0.015, clearcoatRoughness: 0.48,
+    envMapIntensity: 0.62, normalScale: 0.06, edgeWear: 0.16, bareColor: 0x76808a, roughMin: 0.34,
   });
-  const matSteelDark = new THREE.MeshStandardMaterial({
-    color: 0x717a80, map: steelMap, metalness: 0.58, roughness: 0.46, envMapIntensity: 0.55,
+  // Slightly lighter satin machined steel (bolt carrier, lifter, pins, knurling)
+  const matSteel = createMetalMaterial(steelPbr, {
+    tint: 0x626b74, metalness: 0.84, roughness: 0.46, clearcoat: 0.04, clearcoatRoughness: 0.36,
+    envMapIntensity: 0.80, normalScale: 0.06, edgeWear: 0.16, bareColor: 0x949ea8, roughMin: 0.26,
   });
-  const matBlack = new THREE.MeshStandardMaterial({
-    color: 0x34393c, map: polymerMap, metalness: 0.3, roughness: 0.62, envMapIntensity: 0.4,
+  // Muted stainless hardware accents (micro pins, sight screws)
+  const matChrome = createMetalMaterial(steelPbr, {
+    tint: 0x7e8790, metalness: 0.88, roughness: 0.40, clearcoat: 0.04, clearcoatRoughness: 0.34,
+    envMapIntensity: 0.84, normalScale: 0.05, edgeWear: 0.14, bareColor: 0xaab4be, roughMin: 0.24,
   });
-  const matPolymer = new THREE.MeshStandardMaterial({
-    color: 0x4c5254, map: polymerMap, metalness: 0.12, roughness: 0.8, envMapIntensity: 0.35,
+  // Smooth matte cool-charcoal glass-filled nylon polymer (forend, cheek rest, stock frame)
+  const matPolymer = dressSoft(new THREE.MeshStandardMaterial({
+    color: 0x2a3036, map: polymerMap, metalness: 0.04, roughness: 0.78, envMapIntensity: 0.24,
+  }), softPbr, { normalScale: 0.04 });
+  // Deep matte charcoal-black polymer & recessed pockets (rib valleys, stock rail, bore)
+  const matBlack = dressSoft(new THREE.MeshStandardMaterial({
+    color: 0x13161a, map: polymerMap, metalness: 0.03, roughness: 0.84, envMapIntensity: 0.18,
+  }), softPbr, { normalScale: 0.035 });
+  // Matte vulcanized tactical jet-black rubber (pistol grip overmold, ribs, recoil buttpad)
+  const matRubber = dressSoft(new THREE.MeshStandardMaterial({
+    color: 0x121518, map: polymerMap, metalness: 0.02, roughness: 0.90, envMapIntensity: 0.16,
+  }), softPbr, { normalScale: 0.05 });
+  // Restrained dark gunmetal alloy accent (kept for hands.js compatibility + subtle safety band)
+  const matAccent = createAlloyMaterial(steelPbr, {
+    color: 0x6e2b25, metalness: 0.45, roughness: 0.50, clearcoat: 0.04, envMapIntensity: 0.6, bareColor: 0x945852,
   });
-  const matWood = new THREE.MeshStandardMaterial({
-    color: 0xa87546, map: woodMap, metalness: 0.02, roughness: 0.78, envMapIntensity: 0.32,
-  });
-  const matWoodDark = new THREE.MeshStandardMaterial({
-    color: 0x7d552f, map: woodMap, metalness: 0.02, roughness: 0.82, envMapIntensity: 0.3,
-  });
-  const matCanvas = new THREE.MeshStandardMaterial({
-    color: 0x8b8c70, map: canvasMap, metalness: 0.05, roughness: 0.93, envMapIntensity: 0.25,
-  });
-  const matRubber = new THREE.MeshStandardMaterial({ color: 0x1c1e20, metalness: 0.05, roughness: 0.95 });
-  const matBrass = new THREE.MeshStandardMaterial({ color: 0xd8a14c, metalness: 1.0, roughness: 0.26 });
-  const matShell = new THREE.MeshStandardMaterial({ color: 0x8e2f24, metalness: 0.15, roughness: 0.6 });
-  const matAccent = new THREE.MeshStandardMaterial({ color: 0xc9701e, metalness: 0.5, roughness: 0.44 });
-  const matBead = new THREE.MeshStandardMaterial({
-    color: 0xffe0a8, emissive: 0x7a4c14, emissiveIntensity: 0.8, metalness: 0.85, roughness: 0.22,
+  // Crisp off-white / pale tritium 3-dot aiming reference for iron sights
+  const matSightDot = new THREE.MeshStandardMaterial({
+    color: 0xe8f2ea, emissive: 0x2d4636, emissiveIntensity: 0.45, metalness: 0.05, roughness: 0.28,
   });
 
   matBarrel.name = 'barrel';
-  matSteel.name = 'steel';
   matSteelDark.name = 'steelDark';
-  matBlack.name = 'black';
+  matSteel.name = 'steel';
+  matChrome.name = 'chrome';
   matPolymer.name = 'polymer';
-  matWood.name = 'wood';
-  matWoodDark.name = 'woodDark';
-  matCanvas.name = 'canvas';
+  matBlack.name = 'black';
   matRubber.name = 'rubber';
-  matBrass.name = 'brass';
-  matShell.name = 'shell';
   matAccent.name = 'accent';
-  matBead.name = 'bead';
+  matSightDot.name = 'sightDot';
 
   return {
-    matBarrel, matSteel, matSteelDark, matBlack, matPolymer, matWood, matWoodDark,
-    matCanvas, matRubber, matBrass, matShell, matAccent, matBead,
+    matBarrel, matSteelDark, matSteel, matChrome, matPolymer, matBlack, matRubber, matAccent, matSightDot,
     ...createGloveMaterials({
-      glove: 0x5c4b33,
-      palm: 0x6d5a3f,
-      dark: 0x2b2419,
-      sleeve: 0x37331f,
-      gloveRoughness: 0.92,
+      glove: 0x3b3e42,
+      palm: 0x484b50,
+      dark: 0x1f2225,
+      sleeve: 0x26292d,
+      gloveRoughness: 0.90,
     }),
   };
 }
 
 // ---------------------------------------------------------------------------
-// Held-pose hand mounts
+// Held-pose hand mounts (aligned cleanly to ribbed pistol grip & pump forend)
 // ---------------------------------------------------------------------------
 
 const SHOTGUN_HANDS = {
-  // Right hand on the wrist of the stock (behind the trigger guard).
+  // Right hand grips the 21°-swept tactical pistol grip below the beavertail tang
   right: {
-    position: [0.033, -0.142, 0.262],
-    rotation: [0.14, 0.32, 0.05],
+    position: [0.024, -0.155, 0.220],
+    rotation: [0.28, 0.28, 0.04],
     sleeve: {
       points: [
-        [0.048, -0.18, 0.282],
-        [0.1, -0.29, 0.43],
-        [0.17, -0.43, 0.64],
-        [0.22, -0.56, 0.85],
+        [0.033, -0.172, 0.236],
+        [0.094, -0.292, 0.402],
+        [0.166, -0.434, 0.620],
+        [0.218, -0.566, 0.835],
       ],
-      rWrist: 0.042,
-      rElbow: 0.055,
+      rWrist: 0.040,
+      rElbow: 0.054,
     },
   },
-  // Left hand C-clamps the wooden pump/forend (rides the pump animation).
+  // Left hand grips the ribbed polymer pump forend (rides pump.position.z on cycle)
   left: {
-    position: [-0.056, -0.024, -0.45],
-    rotation: [0.02, 0.04, 0.12],
+    position: [-0.042, -0.055, -0.530],
+    rotation: [0.03, 0.04, -0.22],
     sleeve: {
       points: [
-        [-0.078, -0.062, -0.418],
-        [-0.15, -0.2, -0.25],
-        [-0.235, -0.37, -0.01],
-        [-0.295, -0.56, 0.24],
+        [-0.056, -0.072, -0.504],
+        [-0.142, -0.220, -0.314],
+        [-0.230, -0.386, -0.064],
+        [-0.294, -0.566, 0.194],
       ],
-      rWrist: 0.042,
-      rElbow: 0.055,
+      rWrist: 0.040,
+      rElbow: 0.054,
     },
   },
 };
 
-/** Both gloved hands + forearm sleeves for the SG-12 held pose. */
+/** Both armored Nanosuit hands + forearms for the SG-12 held pose. */
 export function buildHands({ mats = createMaterials() } = {}) {
   return buildGlovedHands({
     mats: {
@@ -162,211 +255,342 @@ export function buildHands({ mats = createMaterials() } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Bare weapon
+// Bare weapon — Benelli M4 / M1014 tactical silhouette
 // ---------------------------------------------------------------------------
 
+const BORE_Y = 0.020;
+const MAG_Y = -0.024;
+const STOCK_TILT = 0.213; // ~12.2° downward slope along +Z matching reference buffer tube
+
 /**
- * The complete SG-12 without hands, in held-frame coordinates.
+ * The complete tactical shotgun without hands, in held-frame coordinates.
  *
  * @param {{ mats?: object, muzzleLight?: THREE.PointLight|null }} [opts]
- * @returns {{ root: THREE.Group, mats: object, flashGroup: THREE.Group,
- *            flashMats: THREE.Material[], muzzleLocal: THREE.Vector3,
- *            magazine: null, spareMagazine: null, bolt: null, charging: null,
- *            trigger: THREE.Mesh, reticle: null, sightLocal: THREE.Vector3,
- *            barrels: null, pump: THREE.Group, rocket: null,
- *            muzzleLight: THREE.PointLight|null }}
  */
 export function buildWeapon({ mats = createMaterials(), muzzleLight = null } = {}) {
   const {
-    matBarrel, matSteel, matSteelDark, matBlack, matPolymer, matWood, matWoodDark,
-    matCanvas, matRubber, matBrass, matShell, matAccent, matBead,
+    matBarrel, matSteelDark, matSteel, matChrome, matPolymer, matBlack, matRubber, matAccent, matSightDot,
   } = mats;
 
   const root = new THREE.Group();
   root.name = 'weaponRoot';
 
   // ================================ BARREL ==================================
-  add(root, CZ(0.0155, 0.018, 0.83, matBarrel, 18), 0, 0, -0.495); // z -0.91 .. -0.08
-  add(root, CZ(0.0175, 0.0175, 0.022, matSteelDark, 18), 0, 0, -0.898);
-  add(root, RING(0.016, 0.0026, matSteel, 6, 18), 0, 0, -0.91);
-  const bore = add(root, new THREE.Mesh(new THREE.CircleGeometry(0.0125, 18), matBlack), 0, 0, -0.9095, 0, Math.PI, 0);
+  // Heavy smooth parkerized tactical barrel (z -0.870 .. -0.175, seated into receiver)
+  add(root, CZ(0.0184, 0.0195, 0.695, matBarrel, 24), 0, BORE_Y, -0.5225);
+  // Subtle muzzle choke crown step + recessed hollow 12-gauge bore liner
+  add(root, CZ(0.0176, 0.0185, 0.010, matBarrel, 24), 0, BORE_Y, -0.869);
+  add(root, RING(0.0156, 0.0024, matSteelDark, 8, 24), 0, BORE_Y, -0.871);
+  // Hollow dark inner bore wall (open cylinder + recessed inner backing disc)
+  add(root, CZ(0.0136, 0.0136, 0.055, matBlack, 20, true), 0, BORE_Y, -0.844);
+  const bore = add(root, new THREE.Mesh(new THREE.CircleGeometry(0.0135, 20), matBlack), 0, BORE_Y, -0.818, 0, Math.PI, 0);
   bore.name = 'shotgun-bore';
-  // ventilated rib along the top of the barrel (base rail + posts)
-  add(root, box(0.012, 0.007, 0.82, matBarrel), 0, 0.021, -0.5);
-  for (let i = 0; i < 8; i++) {
-    add(root, box(0.009, 0.012, 0.012, matSteelDark), 0, 0.0135, -0.855 + i * 0.101);
-  }
-  add(root, box(0.014, 0.005, 0.82, matSteelDark), 0, 0.0255, -0.5);
-  // front bead sight on a short post
-  add(root, box(0.006, 0.02, 0.006, matSteelDark), 0, 0.038, -0.868);
-  add(root, sphere(0.0062, matBead, 12, 9), 0, 0.052, -0.868);
-  add(root, RING(0.0085, 0.0018, matSteelDark, 5, 12), 0, 0.038, -0.868, Math.PI / 2, 0, 0);
+  // Barrel-to-receiver seating collar & stepped gas-ring shoulder
+  add(root, CZ(0.0214, 0.0218, 0.022, matSteelDark, 22), 0, BORE_Y, -0.198);
 
-  // ============================ TUBE MAGAZINE ===============================
-  add(root, CZ(0.0145, 0.0145, 0.6, matBarrel, 16), 0, -0.05, -0.44); // z -0.74 .. -0.14
-  add(root, CZ(0.0165, 0.0165, 0.03, matSteelDark, 16), 0, -0.05, -0.755);
-  add(root, RING(0.015, 0.0026, matSteel, 6, 16), 0, -0.05, -0.771);
-  add(root, RING(0.011, 0.0028, matSteelDark, 6, 14), -0.038, -0.062, -0.7, 0, Math.PI / 2, 0); // sling loop
-  // barrel clamp / band tying barrel + magazine together
-  add(root, rounded(0.052, 0.088, 0.03, matSteelDark, 0.008, 2), 0, -0.024, -0.7);
-  add(root, box(0.058, 0.014, 0.02, matSteel), 0, -0.024, -0.7);
-  for (const sx of [-1, 1]) {
-    add(root, HEXBOLT(0.0038, 0.003, matSteel), sx * 0.027, -0.024, -0.7, 0, 0, Math.PI / 2);
-  }
-  // second, thinner band near the receiver
-  add(root, rounded(0.05, 0.082, 0.022, matSteelDark, 0.006, 2), 0, -0.022, -0.16);
-
-  // =============================== RECEIVER =================================
+  // ======================== FRONT WINGED RAMP SIGHT =========================
+  // Sleek low-profile Benelli M4 barrel clamp & angled ramp front sight (peak y = 0.065)
+  add(root, CZ(0.0204, 0.0206, 0.084, matSteelDark, 22), 0, BORE_Y, -0.804);
   add(root, PROF([
-    [-0.12, 0.048], [-0.12, -0.052], [0.02, -0.082], [0.2, -0.078],
-    [0.284, -0.052], [0.288, 0.064], [0.2, 0.086], [0.02, 0.09], [-0.09, 0.072],
-  ], 0.09, matSteelDark, 0.007), 0, 0, 0);
-  // top plate, ejection port (right), loading port + shell lifter (bottom)
-  add(root, rounded(0.078, 0.018, 0.34, matSteel, 0.005, 2), 0, 0.094, 0.075);
-  add(root, box(0.006, 0.042, 0.1, matBlack), 0.0455, 0.038, -0.005);
-  add(root, rounded(0.01, 0.01, 0.11, matSteel, 0.003, 1), 0.049, 0.062, -0.005);
-  add(root, rounded(0.01, 0.01, 0.11, matSteel, 0.003, 1), 0.049, 0.014, -0.005);
-  add(root, box(0.004, 0.036, 0.09, matBlack), 0.0575, 0.036, -0.005);
-  add(root, box(0.045, 0.008, 0.11, matBlack), 0, -0.084, 0.02);
-  add(root, box(0.038, 0.007, 0.1, matSteel), 0, -0.086, 0.028, 0.06, 0, 0);
-  // receiver pins, side plate seams and bolt rails
-  for (const [z, y] of [[-0.06, 0.02], [0.16, 0.02], [0.02, -0.045], [0.2, -0.045]]) {
-    add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, 0.098, 12), matSteel), 0, y, z, 0, 0, Math.PI / 2);
-  }
+    [-0.844, 0.032], [-0.842, 0.044], [-0.808, 0.044],
+    [-0.744, 0.036], [-0.744, 0.030], [-0.844, 0.030],
+  ], 0.020, matSteelDark, 0.0018), 0, 0, 0);
+  // Crisp angular twin protective winged sight ears flanking the central blade
   for (const sx of [-1, 1]) {
-    add(root, box(0.004, 0.02, 0.3, matBlack), sx * 0.046, 0.012, 0.06);
-    add(root, box(0.004, 0.012, 0.26, matBlack), sx * 0.046, -0.03, 0.05);
+    add(root, PROF([
+      [-0.841, 0.040], [-0.835, 0.064], [-0.818, 0.065],
+      [-0.802, 0.058], [-0.768, 0.044], [-0.752, 0.038], [-0.841, 0.038],
+    ], 0.0036, matSteelDark, 0.0012), sx * 0.0092, 0, 0);
   }
-  boltRow(root, matSteel, { x: 0.0455, y: 0.075, z: -0.07, dz: 0.06, count: 3, r: 0.0036 });
-  // shell carrier / elevator visible through the loading port, plus the
-  // bolt inside the ejection port
-  add(root, box(0.05, 0.006, 0.16, matSteel), 0, -0.062, 0.06, 0.08, 0, 0);
-  add(root, rounded(0.036, 0.022, 0.09, matSteel, 0.004, 2), 0.012, 0.028, -0.02);
-  add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.05, 10), matSteelDark), 0.02, 0.03, 0.02, 0, 0, Math.PI / 2);
+  // Center front sight blade (tip at y = 0.065, dead level with rear ghost-ring center!)
+  add(root, box(0.0032, 0.022, 0.0085, matSteelDark), 0, 0.054, -0.824);
+  // Subtle white/tritium front aiming dot on shooter-facing (+Z) blade face
+  add(root, box(0.0026, 0.0028, 0.0014, matSightDot), 0, 0.0615, -0.819);
+  // Transverse sight mounting roll pin
+  add(root, cyl(0.0022, 0.0022, 0.022, matSteel, 10), 0, 0.040, -0.822, 0, 0, Math.PI / 2);
 
-  // ---- cross-bolt safety + gold trigger ----
-  add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.104, 12), matSteelDark), 0, -0.03, 0.208, 0, 0, Math.PI / 2);
-  add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.012, 12), matAccent), 0.055, -0.03, 0.208, 0, 0, Math.PI / 2);
-  // trigger housing + guard loop + trigger blade
-  add(root, rounded(0.062, 0.05, 0.15, matSteelDark, 0.008, 2), 0, -0.062, 0.145);
+  // ======================== UNDER-BARREL MAGAZINE TUBE ======================
+  // Main magazine tube (z -0.798 .. -0.175, tucked cleanly beneath barrel)
+  add(root, CZ(0.0170, 0.0170, 0.625, matBarrel, 22), 0, MAG_Y, -0.487);
+  // Smooth stepped magazine extension nose cap (z -0.828 .. -0.786)
+  add(root, CZ(0.0156, 0.0166, 0.042, matSteelDark, 22), 0, MAG_Y, -0.807);
+  add(root, RING(0.0148, 0.0016, matSteelDark, 6, 20), 0, MAG_Y, -0.827);
+  add(root, CZ(0.0055, 0.0055, 0.004, matBlack, 14), 0, MAG_Y, -0.828);
+  // Knurled magazine retainer nut / collar (z -0.786 .. -0.734)
+  add(root, CZ(0.0204, 0.0204, 0.048, matSteelDark, 22), 0, MAG_Y, -0.761);
+  add(root, CZ(0.0188, 0.0204, 0.006, matSteelDark, 22), 0, MAG_Y, -0.787);
+  add(root, CZ(0.0204, 0.0188, 0.006, matSteelDark, 22), 0, MAG_Y, -0.735);
+  // Crisp longitudinal knurling ribs around magazine retainer nut
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    add(
+      root,
+      box(0.0020, 0.0020, 0.038, matSteel),
+      Math.cos(a) * 0.0202,
+      MAG_Y + Math.sin(a) * 0.0202,
+      -0.761,
+      0,
+      0,
+      a,
+    );
+  }
+  // Front barrel-to-magazine clamp & gas collar (z -0.742)
+  add(root, CZ(0.0210, 0.0210, 0.022, matSteelDark, 22), 0, BORE_Y, -0.742);
+  add(root, rounded(0.020, 0.052, 0.022, matSteelDark, 0.004, 2), 0, (BORE_Y + MAG_Y) * 0.5, -0.742);
+  add(root, cyl(0.0032, 0.0032, 0.024, matSteel, 10), 0, -0.002, -0.742, 0, 0, Math.PI / 2);
+  // Compact hanging front tactical sling swivel bracket (exact reference tab silhouette)
+  add(root, rounded(0.009, 0.016, 0.013, matSteelDark, 0.002, 1), 0, -0.047, -0.744);
   add(root, PROF_HOLE([
-    [0.06, -0.086], [0.202, -0.086], [0.216, -0.118], [0.202, -0.164],
-    [0.13, -0.178], [0.082, -0.162], [0.062, -0.128],
+    [-0.750, -0.051], [-0.738, -0.051], [-0.736, -0.084],
+    [-0.743, -0.091], [-0.749, -0.087], [-0.752, -0.070],
   ], [
-    [0.076, -0.1], [0.19, -0.1], [0.2, -0.12], [0.19, -0.152], [0.11, -0.16], [0.078, -0.136],
-  ], 0.03, matSteelDark, 0.003), 0, 0, 0);
-  const trigger = add(root, rounded(0.009, 0.03, 0.009, matBrass, 0.002, 1), 0, -0.128, 0.118, 0.1);
-  add(trigger, rounded(0.008, 0.014, 0.006, matAccent, 0.0015, 1), 0, 0.008, 0.003);
-  // hammer / sear block behind the trigger
-  add(root, rounded(0.036, 0.034, 0.05, matSteel), 0, -0.07, 0.19);
+    [-0.747, -0.060], [-0.741, -0.060], [-0.740, -0.081], [-0.746, -0.081],
+  ], 0.010, matSteelDark, 0.0016), 0, 0, 0);
+  add(root, cyl(0.0024, 0.0024, 0.013, matSteel, 10), 0, -0.053, -0.744, 0, 0, Math.PI / 2);
+
+  // Mid-gap upper gas-piston / barrel lug rail visible between forend and receiver
+  add(root, rounded(0.022, 0.015, 0.165, matSteelDark, 0.0035, 2), 0, -0.002, -0.280);
+  add(root, CZ(0.0202, 0.0202, 0.016, matSteelDark, 20), 0, MAG_Y, -0.204);
 
   // ============================ PUMP / FOREND ===============================
-  // Own group at the root origin: WeaponSystem slides pump.position.z.
+  // Own group at root origin: WeaponSystem slides pump.position.z (+0.075 max).
+  // Gap to receiver front (-0.200) is 0.155 units -> zero clipping throughout cycle.
   const pump = new THREE.Group();
   pump.name = 'pump';
   root.add(pump);
-  add(pump, OCT(0.052, 0.3, 1.0, 0.9, matWood), 0, -0.026, -0.46); // z -0.61 .. -0.31
-  add(pump, OCT(0.055, 0.024, 1.0, 0.9, matSteelDark), 0, -0.026, -0.617);
-  add(pump, OCT(0.054, 0.02, 1.0, 0.9, matSteelDark), 0, -0.026, -0.303);
-  // finger grooves on the underside + long seams on the flanks
-  for (let i = 0; i < 8; i++) {
-    add(pump, box(0.075, 0.006, 0.012, matWoodDark), 0, -0.0705, -0.585 + i * 0.033);
-  }
-  for (const sx of [-1, 1]) {
-    add(pump, box(0.006, 0.012, 0.29, matWoodDark), sx * 0.0525, -0.026, -0.46);
-    add(pump, box(0.045, 0.005, 0.29, matWoodDark), 0, 0.0015, -0.46);
-  }
-  // steel action bars running back into the receiver (move with the pump)
-  for (const sx of [-1, 1]) {
-    add(pump, box(0.012, 0.006, 0.28, matSteel), sx * 0.032, -0.062, -0.2);
-    add(pump, box(0.03, 0.008, 0.06, matSteelDark), sx * 0.032, -0.062, -0.08);
-  }
-  add(pump, RING(0.05, 0.0035, matSteel, 6, 18), 0, -0.026, -0.31);
-  boltRow(pump, matSteel, { x: 0.0535, y: -0.026, z: -0.35, dz: 0.05, count: 2, side: 1, r: 0.0032 });
 
-  // ============================ WALNUT FURNITURE ============================
-  // wrist / semi-pistol grip behind the trigger
-  add(root, PROF([
-    [0.2, -0.062], [0.296, -0.066], [0.322, -0.1], [0.3, -0.19],
-    [0.266, -0.206], [0.236, -0.196], [0.226, -0.132], [0.192, -0.082],
-  ], 0.055, matWood, 0.006), 0, 0, 0);
+  // Front tapered collar meeting the knurled mag nut cleanly (z -0.718 .. -0.682)
+  add(pump, CZ(0.0214, 0.0252, 0.036, matPolymer, 22), 0, MAG_Y, -0.700);
+  add(pump, CZ(0.0220, 0.0220, 0.008, matSteelDark, 22), 0, MAG_Y, -0.720);
+
+  // Main contoured Benelli M4 forend silhouette (smooth beveled polymer + raised rear shelf)
+  add(pump, smoothProf([
+    [-0.688, -0.008], [-0.674, 0.003], [-0.448, 0.003], [-0.428, 0.014],
+    [-0.358, 0.014], [-0.355, 0.005], [-0.355, -0.054], [-0.368, -0.062],
+    [-0.672, -0.061], [-0.688, -0.050],
+  ], 0.060, matPolymer, 0.008, 3), 0, 0, 0);
+
+  // Ergonomic rounded lower-mid body belly
+  add(pump, rounded(0.064, 0.043, 0.318, matPolymer, 0.014, 3), 0, -0.034, -0.520);
+  // Smooth flared rear handguard cuff / hand-stop collar (z -0.434 .. -0.355)
+  add(pump, rounded(0.067, 0.057, 0.078, matPolymer, 0.011, 3), 0, -0.026, -0.395);
+  // Longitudinal upper cheek index ledge above the ribbed grip zone
   for (const sx of [-1, 1]) {
-    add(root, box(0.01, 0.055, 0.05, matBlack), sx * 0.028, -0.135, 0.265, 0.2, 0, 0);
+    add(pump, rounded(0.007, 0.011, 0.244, matPolymer, 0.0025, 2), sx * 0.0305, -0.005, -0.556);
+    add(pump, box(0.003, 0.0035, 0.238, matBlack), sx * 0.0322, -0.0125, -0.556);
   }
-  add(root, box(0.052, 0.016, 0.05, matRubber), 0, -0.208, 0.272, 0.12, 0, 0);
-  // stock (side profile, walnut) + cheek piece + butt pad
-  add(root, PROF([
-    [0.27, 0.08], [0.4, 0.077], [0.56, 0.054], [0.634, 0.038], [0.648, -0.02],
-    [0.636, -0.1], [0.598, -0.174], [0.518, -0.205], [0.42, -0.203],
-    [0.342, -0.166], [0.292, -0.1], [0.268, -0.03],
-  ], 0.068, matWood, 0.008), 0, 0, 0);
-  add(root, rounded(0.06, 0.02, 0.19, matWoodDark, 0.008, 2), 0, 0.083, 0.43);
-  add(root, box(0.074, 0.235, 0.026, matRubber), 0, -0.078, 0.655, -0.05, 0, 0);
-  for (let i = 0; i < 3; i++) {
-    add(root, box(0.078, 0.006, 0.01, matBlack), 0, -0.16 + i * 0.075, 0.667);
+  // 26 high-density vertical ribbed traction grooves wrapping sides & underside
+  const RIB_COUNT = 26;
+  for (let i = 0; i < RIB_COUNT; i++) {
+    const z = -0.668 + i * 0.0091;
+    add(pump, rounded(0.0685, 0.041, 0.0046, matRubber, 0.0014, 1), 0, -0.0365, z);
   }
-  add(root, RING(0.011, 0.0028, matSteelDark, 6, 14), 0, -0.2, 0.55, 0, 0, 0); // sling stud under stock
-  // receiver / furniture junction plate + checkering screws
-  add(root, rounded(0.072, 0.02, 0.03, matSteelDark, 0.005, 2), 0, 0.06, 0.286);
+  // Concealed dual steel slide action bars anchored inside receiver during full stroke
   for (const sx of [-1, 1]) {
-    add(root, HEXBOLT(0.0032, 0.0024, matSteel), sx * 0.024, -0.02, 0.282, 0, 0, Math.PI / 2);
-    add(root, HEXBOLT(0.0032, 0.0024, matSteel), sx * 0.024, 0.03, 0.282, 0, 0, Math.PI / 2);
+    add(pump, box(0.0055, 0.0085, 0.255, matSteelDark), sx * 0.0185, MAG_Y, -0.252);
   }
+
+  // =============================== RECEIVER =================================
+  // Sleek low-profile Benelli M4 receiver with 32° sloped rear transition
+  add(root, PROF([
+    [-0.200, 0.044], [-0.193, 0.049], [0.120, 0.049],
+    [0.226, -0.016], [0.228, -0.042], [0.214, -0.054],
+    [-0.194, -0.054], [-0.200, -0.048],
+  ], 0.062, matSteelDark, 0.0045), 0, 0, 0);
+
+  // Narrower upper beveled shoulder deck (gently crowned matte top roll-off)
+  add(root, smoothProf([
+    [-0.194, 0.032], [-0.189, 0.051], [0.118, 0.051],
+    [0.218, -0.013], [0.216, -0.022], [-0.194, 0.024],
+  ], 0.048, matSteelDark, 0.007, 3, 2.0), 0, 0, 0);
+
+  // Front receiver step collar where barrel enters
+  add(root, rounded(0.058, 0.092, 0.012, matSteelDark, 0.004, 2), 0, -0.003, -0.198);
+
+  // Left-side receiver micro-details (matching reference view)
+  add(root, box(0.0018, 0.0024, 0.345, matBlack), -0.0312, -0.041, -0.020);
+  // Three flush precision cross-pins (two trigger-housing pins + rear upper pin)
+  for (const [z, y, r] of [[0.024, -0.028, 0.0036], [0.116, -0.028, 0.0036], [0.114, 0.024, 0.0040]]) {
+    add(root, cyl(r, r, 0.0642, matSteel, 14), 0, y, z, 0, 0, Math.PI / 2);
+  }
+  // Subtle low-contrast silver serial number etch on lower rear left receiver
+  const serialLeftMat = new THREE.MeshBasicMaterial({
+    map: makeMicroDotsTexture(),
+    transparent: true, depthWrite: false, opacity: 0.46,
+  });
+  add(root, new THREE.Mesh(new THREE.PlaneGeometry(0.088, 0.012), serialLeftMat), -0.0316, -0.047, 0.072, 0, -Math.PI / 2, 0).renderOrder = 3;
+
+  // Right-side receiver details (ejection port, bolt carrier, tactical charging handle, bolt release)
+  add(root, box(0.005, 0.030, 0.124, matBlack), 0.0298, 0.011, -0.040);
+  add(root, rounded(0.006, 0.0045, 0.130, matSteelDark, 0.0015, 1), 0.031, 0.0275, -0.040);
+  add(root, rounded(0.006, 0.0045, 0.130, matSteelDark, 0.0015, 1), 0.031, -0.0055, -0.040);
+  // Satin machined steel bolt carrier inside ejection port
+  add(root, rounded(0.010, 0.023, 0.114, matSteel, 0.002, 1), 0.0275, 0.011, -0.040);
+  add(root, box(0.003, 0.0045, 0.070, matSteelDark), 0.0315, 0.015, -0.050);
+  // Classic Benelli M4 oversized knurled cylindrical tactical charging handle
+  add(root, cyl(0.0046, 0.0046, 0.018, matSteel, 12), 0.037, 0.009, -0.046, 0, 0, Math.PI / 2);
+  add(root, cyl(0.0076, 0.0072, 0.026, matSteelDark, 16), 0.054, 0.009, -0.046, 0, 0, Math.PI / 2);
+  add(root, RING(0.0076, 0.0011, matSteel, 6, 16), 0.047, 0.009, -0.046, 0, Math.PI / 2, 0);
+  add(root, RING(0.0076, 0.0011, matSteel, 6, 16), 0.058, 0.009, -0.046, 0, Math.PI / 2, 0);
+  // Oversized round tactical bolt release button below ejection port
+  add(root, cyl(0.0080, 0.0086, 0.0065, matSteelDark, 16), 0.0325, -0.025, -0.072, 0, 0, Math.PI / 2);
+  add(root, cyl(0.0054, 0.0054, 0.0078, matSteel, 14), 0.0332, -0.025, -0.072, 0, 0, Math.PI / 2);
+  // Subtle right-side model laser etch
+  const etchRightMat = new THREE.MeshBasicMaterial({
+    map: makeSerialEtchTexture('SG-12 // 12GA 3" MAG', 'M4 TACTICAL'),
+    transparent: true, depthWrite: false, opacity: 0.38,
+  });
+  add(root, new THREE.Mesh(new THREE.PlaneGeometry(0.105, 0.020), etchRightMat), 0.0316, -0.024, 0.062, 0, Math.PI / 2, 0).renderOrder = 3;
+
+  // Underside loading port recess + brushed steel shell elevator / lifter fork
+  add(root, box(0.036, 0.007, 0.136, matBlack), 0, -0.0535, -0.078);
+  add(root, rounded(0.028, 0.006, 0.120, matSteel, 0.002, 1), 0, -0.0515, -0.074, 0.045, 0, 0);
 
   // ============================= REAR GHOST RING ============================
-  add(root, box(0.034, 0.016, 0.05, matSteelDark), 0, 0.1, 0.205);
-  add(root, box(0.03, 0.045, 0.008, matSteelDark), 0, 0.124, 0.214);
+  // Low stepped receiver sight saddle (z +0.026 .. +0.122)
+  add(root, rounded(0.030, 0.010, 0.096, matSteelDark, 0.0022, 2), 0, 0.053, 0.074);
+  add(root, rounded(0.026, 0.007, 0.056, matSteelDark, 0.002, 2), 0, 0.058, 0.092);
+  add(root, HEXBOLT(0.0028, 0.0022, matChrome), 0, 0.059, 0.042);
+  // Swept curved protective ghost-ring sight ears (matching Benelli M4 profile)
   for (const sx of [-1, 1]) {
-    add(root, box(0.008, 0.05, 0.014, matSteelDark), sx * 0.014, 0.12, 0.205);
+    add(root, PROF([
+      [0.042, 0.054], [0.074, 0.063], [0.095, 0.080], [0.107, 0.085],
+      [0.118, 0.084], [0.123, 0.076], [0.123, 0.053],
+    ], 0.0040, matSteelDark, 0.0014), sx * 0.0140, 0, 0);
   }
-  add(root, RING(0.0115, 0.0028, matSteel, 6, 18), 0, 0.123, 0.216);
-  const sightLocal = new THREE.Vector3(0, 0.123, 0.216);
-
-  // ============================ SIDE-SADDLE SHELLS ==========================
-  add(root, box(0.012, 0.088, 0.21, matBlack), -0.048, 0.012, 0.055);
-  add(root, box(0.008, 0.096, 0.024, matRubber), -0.053, 0.012, -0.045);
-  add(root, box(0.008, 0.096, 0.024, matRubber), -0.053, 0.012, 0.155);
-  for (let i = 0; i < 4; i++) {
-    const z = -0.03 + i * 0.052;
-    add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.0115, 0.0115, 0.058, 12), matShell), -0.058, 0.012, z, 0, 0, Math.PI / 2);
-    add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.0122, 0.0122, 0.014, 12), matBrass), -0.058, 0.012, z + 0.033, 0, 0, Math.PI / 2);
-    add(root, new THREE.Mesh(new THREE.CylinderGeometry(0.0122, 0.0122, 0.006, 12), matAccent), -0.058, 0.012, z - 0.032, 0, 0, Math.PI / 2);
+  // Hollow ghost-ring aperture centered at y = 0.065 (DEAD LEVEL with front sight blade!)
+  add(root, box(0.007, 0.009, 0.006, matSteelDark), 0, 0.055, 0.108);
+  add(root, RING(0.0105, 0.0022, matSteelDark, 8, 22), 0, 0.065, 0.108);
+  // Subtle dual rear aiming reference dots flanking the ghost-ring aperture (+Z face)
+  for (const sx of [-1, 1]) {
+    add(root, box(0.0022, 0.0022, 0.0014, matSightDot), sx * 0.0105, 0.065, 0.1104);
   }
-  add(root, box(0.006, 0.02, 0.19, matRubber), -0.065, 0.012, 0.055);
+  // Right-side windage adjustment drum
+  add(root, cyl(0.0052, 0.0052, 0.008, matSteel, 14), 0.018, 0.062, 0.104, 0, 0, Math.PI / 2);
+  const sightLocal = new THREE.Vector3(0, 0.065, 0.108);
 
-  // ============================ SLING / MARKINGS ============================
-  // sling: two short canvas straps (front band loop + stock loop) so the
-  // viewmodel silhouette stays clean instead of one long strap crossing the arms
-  add(root, TUBE([
-    [-0.041, -0.064, -0.71],
-    [-0.076, -0.136, -0.695],
-    [-0.083, -0.15, -0.65],
-    [-0.05, -0.086, -0.638],
-  ], 0.0075, matCanvas, 14, 6), 0, 0, 0);
-  add(root, TUBE([
-    [0.002, -0.196, 0.552],
-    [-0.062, -0.27, 0.5],
-    [-0.088, -0.286, 0.43],
-    [-0.06, -0.238, 0.38],
-  ], 0.0075, matCanvas, 14, 6), 0, 0, 0);
-  const labelMat = new THREE.MeshBasicMaterial({
-    map: makeLabelTexture('SG-12', '12 GA // 3 INCH MAG', '#d2741f'),
-    transparent: true, depthWrite: false, toneMapped: false, opacity: 0.8,
-  });
-  add(root, new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.035), labelMat), 0.0455, 0.03, 0.085, 0, Math.PI / 2, 0).renderOrder = 3;
-  const serialMat = new THREE.MeshBasicMaterial({
-    map: makeLabelTexture('SN 12-4471', 'SANDSTRIKE ARMORY', '#d2741f'),
-    transparent: true, depthWrite: false, toneMapped: false, opacity: 0.62,
-  });
-  add(root, new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.026), serialMat), -0.0455, -0.02, 0.12, 0, -Math.PI / 2, 0).renderOrder = 3;
-  const gaMat = new THREE.MeshBasicMaterial({
-    map: makeLabelTexture('12GA', 'MAGNUM', '#d2741f'),
-    transparent: true, depthWrite: false, toneMapped: false, opacity: 0.55,
-  });
-  add(root, new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.022), gaMat), 0.0465, 0.052, 0.17, 0, Math.PI / 2, 0).renderOrder = 3;
+  // ========================= TRIGGER GROUP & GRIP ===========================
+  // Trigger housing deck tucked under rear receiver
+  add(root, rounded(0.036, 0.022, 0.144, matPolymer, 0.004, 2), 0, -0.057, 0.078);
+  // Compact rounded tactical trigger guard loop (PROF_HOLE)
+  add(root, PROF_HOLE([
+    [0.005, -0.050], [0.150, -0.050], [0.150, -0.086], [0.132, -0.099],
+    [0.052, -0.099], [0.025, -0.086], [0.005, -0.060],
+  ], [
+    [0.028, -0.060], [0.132, -0.060], [0.132, -0.082],
+    [0.118, -0.090], [0.058, -0.090], [0.036, -0.080],
+  ], 0.024, matPolymer, 0.0025), 0, 0, 0);
+
+  // Curved matte steel tactical trigger (`trigger` handle pivots on fire)
+  const trigger = new THREE.Group();
+  trigger.name = 'trigger';
+  trigger.position.set(0, -0.060, 0.098);
+  root.add(trigger);
+  add(trigger, rounded(0.0068, 0.016, 0.0062, matSteelDark, 0.0016, 1), 0, -0.008, 0.002, 0.22);
+  add(trigger, rounded(0.0066, 0.014, 0.0058, matSteelDark, 0.0016, 1), 0, -0.020, -0.002, -0.20);
+
+  // Cross-bolt tactical safety behind trigger guard (stealth dark steel on left; subtle fire ring on right)
+  add(root, cyl(0.0050, 0.0050, 0.038, matSteelDark, 14), 0, -0.069, 0.132, 0, 0, Math.PI / 2);
+  add(root, cyl(0.0052, 0.0052, 0.0028, matAccent, 14), 0.0180, -0.069, 0.132, 0, 0, Math.PI / 2);
+
+  // Benelli M4 tactical pistol grip: 21° ergonomic sweep, crisp beavertail spur & deep horizontal ribs
+  add(root, smoothProf([
+    [0.144, -0.046], [0.246, -0.046], [0.284, -0.074], [0.288, -0.086],
+    [0.252, -0.091], [0.236, -0.104], [0.278, -0.210], [0.266, -0.225],
+    [0.178, -0.239], [0.168, -0.230], [0.180, -0.214], [0.156, -0.104],
+    [0.144, -0.084],
+  ], 0.042, matRubber, 0.007, 3), 0, 0, 0);
+  // Upper polymer receiver-to-grip mounting saddle collar
+  add(root, rounded(0.048, 0.036, 0.098, matPolymer, 0.007, 2), 0, -0.064, 0.194);
+  // 12 crisp deeply-grooved horizontal traction ribs wrapping front & flanks of pistol grip
+  for (let i = 0; i < 12; i++) {
+    const t = i / 11;
+    const y = -0.106 - t * 0.108;
+    const z = 0.197 + t * 0.037;
+    const depth = 0.073 + Math.sin(t * Math.PI) * 0.007;
+    add(root, rounded(0.0465, 0.0048, depth, matPolymer, 0.0015, 1), 0, y, z, 0.19, 0, 0);
+  }
+  // Subtle rounded polymer baseplate cap at grip heel
+  add(root, rounded(0.039, 0.009, 0.086, matPolymer, 0.003, 1), 0, -0.231, 0.224, 0.18, 0, 0);
+
+  // ==================== COLLAPSIBLE TACTICAL STOCK ==========================
+  // 1. Sloped cylindrical steel recoil / buffer tube (12.2° downward toward buttpad)
+  //    Runs from inside rear receiver tail (0, -0.032, +0.200) to (0, -0.128, +0.644)
+  const tubeLen = 0.456;
+  const tubeCenterZ = 0.200 + Math.cos(STOCK_TILT) * (tubeLen * 0.5);
+  const tubeCenterY = -0.032 - Math.sin(STOCK_TILT) * (tubeLen * 0.5);
+  add(root, CZ(0.0170, 0.0170, tubeLen, matSteelDark, 22), 0, tubeCenterY, tubeCenterZ, STOCK_TILT, 0, 0);
+  // Receiver rear stock-tube nut / mounting boss
+  add(root, CZ(0.0216, 0.0200, 0.024, matSteelDark, 20), 0, -0.038, 0.228, STOCK_TILT, 0, 0);
+
+  // 2. Telescoping stock outer polymer sleeve wrapping rear 62% of buffer tube
+  const sleeveLen = 0.276;
+  const sleeveStart = 0.166; // starts at z ≈ +0.362, leaving clean exposed buffer tube gap
+  const sleeveMid = sleeveStart + sleeveLen * 0.5;
+  const sleeveZ = 0.200 + Math.cos(STOCK_TILT) * sleeveMid;
+  const sleeveY = -0.032 - Math.sin(STOCK_TILT) * sleeveMid;
+  add(root, CZ(0.0218, 0.0230, sleeveLen, matBlack, 20), 0, sleeveY, sleeveZ, STOCK_TILT, 0, 0);
+  // Front stepped bevel collar of telescoping sleeve
+  const sleeveFrontZ = 0.200 + Math.cos(STOCK_TILT) * sleeveStart;
+  const sleeveFrontY = -0.032 - Math.sin(STOCK_TILT) * sleeveStart;
+  add(root, CZ(0.0196, 0.0220, 0.012, matSteelDark, 20), 0, sleeveFrontY, sleeveFrontZ, STOCK_TILT, 0, 0);
+
+  // 3. Lower telescoping rail + rear buttstock spine & sling window (clean matte black frame)
+  add(root, PROF_HOLE([
+    [0.362, -0.072], [0.626, -0.038], [0.646, -0.040], [0.630, -0.232],
+    [0.614, -0.226], [0.562, -0.152], [0.364, -0.104], [0.360, -0.086],
+  ], [
+    [0.548, -0.128], [0.614, -0.138], [0.606, -0.192], [0.570, -0.150],
+  ], 0.028, matBlack, 0.0028), 0, 0, 0);
+
+  // Sleek lower guide rail rib along the telescoping underside
+  const railLen = 0.206;
+  const railMid = 0.274;
+  const railZ = 0.200 + Math.cos(STOCK_TILT) * railMid;
+  const railY = -0.032 - Math.sin(STOCK_TILT) * railMid - 0.022;
+  add(root, rounded(0.033, 0.016, railLen, matBlack, 0.003, 2), 0, railY, railZ, STOCK_TILT, 0, 0);
+  // Vertical sling slot bar inside the rear skeletal window
+  add(root, rounded(0.020, 0.044, 0.006, matSteelDark, 0.002, 1), 0, -0.158, 0.598, 0.14, 0, 0);
+
+  // 4. Benelli M4 rectangular side position-lock latch housing & push-button
+  const latchT = 0.266;
+  const latchZ = 0.200 + Math.cos(STOCK_TILT) * latchT;
+  const latchY = -0.032 - Math.sin(STOCK_TILT) * latchT - 0.006;
+  add(root, rounded(0.046, 0.034, 0.030, matPolymer, 0.0035, 2), 0, latchY, latchZ, STOCK_TILT, 0, 0);
+  add(root, rounded(0.048, 0.016, 0.018, matBlack, 0.0025, 1), 0, latchY - 0.006, latchZ, STOCK_TILT, 0, 0);
+  add(root, cyl(0.0068, 0.0068, 0.052, matSteelDark, 14), 0, latchY - 0.005, latchZ, 0, 0, Math.PI / 2);
+  add(root, cyl(0.0046, 0.0046, 0.054, matSteel, 12), 0, latchY - 0.005, latchZ, 0, 0, Math.PI / 2);
+  // Recessed locking track plate just behind latch
+  add(root, rounded(0.036, 0.012, 0.090, matSteelDark, 0.0025, 1), 0, latchY - 0.018, latchZ + 0.056, STOCK_TILT, 0, 0);
+
+  // 5. Sleek single-piece curved-belly wedge cheek rest (comb) — arched polymer dome!
+  //    Pointed front nose floats cleanly over buffer tube; rounded dome top eliminates
+  //    any flat specular plank, and curved lower lobe hugs the tube cleanly above rail.
+  add(root, smoothProf([
+    [0.326, -0.002], [0.478, -0.015], [0.624, -0.035], [0.630, -0.046],
+    [0.622, -0.098], [0.592, -0.114], [0.544, -0.111], [0.492, -0.091],
+    [0.454, -0.063], [0.414, -0.038], [0.364, -0.020], [0.326, -0.010],
+  ], 0.048, matPolymer, 0.0165, 5, 4.0), 0, 0, 0);
+
+  // 6. Thick canted vulcanized rubber recoil buttpad + polymer backing plate
+  add(root, smoothProf([
+    [0.622, -0.033], [0.646, -0.036], [0.628, -0.236], [0.608, -0.230],
+  ], 0.045, matBlack, 0.004, 2), 0, 0, 0);
+  add(root, smoothProf([
+    [0.640, -0.034], [0.686, -0.042], [0.682, -0.088], [0.668, -0.180],
+    [0.658, -0.236], [0.646, -0.244], [0.622, -0.238], [0.628, -0.178],
+    [0.638, -0.095],
+  ], 0.049, matRubber, 0.007, 3), 0, 0, 0);
+  // Subtle horizontal shock-absorption ribs on the rear face of the rubber buttpad
+  for (let i = 0; i < 6; i++) {
+    const t = i / 5;
+    const y = -0.062 - t * 0.150;
+    const z = 0.682 - t * 0.026;
+    add(root, rounded(0.043, 0.0065, 0.0075, matBlack, 0.002, 1), 0, y, z, 0.16, 0, 0);
+  }
 
   // ============================ MUZZLE FLASH RIG ============================
-  const muzzleLocal = new THREE.Vector3(0, 0, -0.92);
+  const muzzleLocal = new THREE.Vector3(0, BORE_Y, -0.88);
   const { flashGroup, flashMats } = createFlashRig({
     parent: root,
     muzzleLocal,

@@ -28,6 +28,7 @@ import { DEFAULT_DIFFICULTY_ID, isDifficultyId } from './config/difficulty.js';
 import {
   DEFAULT_WEAPON_ID,
   MAX_WEAPON_SLOTS,
+  STARTING_WEAPONS,
   WEAPON_ORDER,
   convertSupplyAmmo,
 } from './config/weapons.js';
@@ -51,12 +52,12 @@ function sanitizePerWeapon(raw) {
   };
 }
 
-/** Fresh starting run state for a stage (base loadout). */
+/** Fresh starting run state for a stage (base 4-weapon loadout). */
 export function emptyRunState(difficultyId = DEFAULT_DIFFICULTY_ID) {
   return {
     difficulty: isDifficultyId(difficultyId) ? difficultyId : DEFAULT_DIFFICULTY_ID,
     weapons: {
-      owned: [DEFAULT_WEAPON_ID],
+      owned: [...STARTING_WEAPONS],
       active: DEFAULT_WEAPON_ID,
       perWeapon: {},
     },
@@ -79,10 +80,10 @@ export function sanitizeRunState(raw) {
       owned.push(id);
       if (owned.length >= MAX_WEAPON_SLOTS) break;
     }
+    if (!owned.includes(DEFAULT_WEAPON_ID)) owned.unshift(DEFAULT_WEAPON_ID);
+    base.weapons.owned = owned.slice(0, MAX_WEAPON_SLOTS);
   }
-  if (!owned.includes(DEFAULT_WEAPON_ID)) owned.unshift(DEFAULT_WEAPON_ID);
-  base.weapons.owned = owned.slice(0, MAX_WEAPON_SLOTS);
-  base.weapons.active = owned.includes(weapons.active) ? weapons.active : base.weapons.owned[0];
+  base.weapons.active = base.weapons.owned.includes(weapons.active) ? weapons.active : base.weapons.owned[0];
   const perWeapon = weapons.perWeapon && typeof weapons.perWeapon === 'object' ? weapons.perWeapon : {};
   for (const id of base.weapons.owned) {
     const entry = sanitizePerWeapon(perWeapon[id]);

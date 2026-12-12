@@ -339,13 +339,13 @@ try {
     assert('2.7 stage 1 start snapshot exists and is veteran', !!record?.start && record.start.difficulty === 'veteran', { actual: record?.start?.difficulty });
     assert('2.8 stage was NOT marked cleared on entry', record?.cleared === false && record?.end === null, { actual: { cleared: record?.cleared, end: record?.end } });
     const startRun = record?.start?.run;
-    assert('2.9 start run has exactly ONE starting weapon (vxr7)', sameJson(startRun?.weapons?.owned, ['vxr7']) && startRun?.weapons?.active === 'vxr7', { actual: startRun?.weapons });
+    assert('2.9 start run equips all 4 starting weapons with vxr7 active', sameJson(startRun?.weapons?.owned, ['vxr7', 'rpg', 'gatling', 'shotgun']) && startRun?.weapons?.active === 'vxr7', { actual: startRun?.weapons });
     assert('2.10 start run difficulty is baked into the snapshot', startRun?.difficulty === 'veteran', { actual: startRun?.difficulty });
     assert('2.11 start run player bonuses are zero', sameJson(startRun?.player, { armorBonus: 0, healthBonus: 0, damageReduction: 0 }), { actual: startRun?.player });
     assert('2.12 enemies receive stage + difficulty', snap.enemies.stageId === 'outpost-07' && snap.enemies.difficulty === 'veteran', { actual: snap.enemies });
     assert('2.13 stage wave count is 15 (config driven)', snap.enemies.totalWaves === 15, { actual: snap.enemies.totalWaves });
     assert('2.14 HUD difficulty chip shows VETERAN', /VETERAN/.test(snap.hud.waveMode), { actual: snap.hud.waveMode });
-    assert('2.15 HUD renders 4 weapon slots with exactly 1 owned', snap.hud.slots.length === 4 && snap.hud.slots.filter((slot) => !slot.empty).length === 1 && snap.hud.slots[0].type === 'vxr7' && snap.hud.slots[0].active, { actual: snap.hud.slots });
+    assert('2.15 HUD renders 4 weapon slots with all 4 owned', snap.hud.slots.length === 4 && snap.hud.slots.filter((slot) => !slot.empty).length === 4 && snap.hud.slots[0].type === 'vxr7' && snap.hud.slots[0].active, { actual: snap.hud.slots });
     assert('2.16 HUD stage line shows STAGE 01/01 · OUTPOST 07', /01\/01/.test(snap.hud.stageIndex) && /OUTPOST 07/.test(snap.hud.stageLabel), { actual: { index: snap.hud.stageIndex, label: snap.hud.stageLabel } });
 
     // Spawn wave 1 and compare robot HP against ENEMY_STATS × waveMods × difficulty.
@@ -658,8 +658,8 @@ try {
 
     assert('5.8 in-game inventory inherits [vxr7, rpg, gatling]', sameJson(inherited.ownedTypes, ['vxr7', 'rpg', 'gatling']), { actual: inherited.ownedTypes });
     assert('5.9 inherited active weapon is gatling', inherited.activeType === 'gatling' && inherited.weaponState.mode === 'spinup', { actual: { active: inherited.activeType, mode: inherited.weaponState.mode } });
-    assert('5.10 per-weapon inheritance preserved (gatling magExt 8 / dmg ×1.2 / reload ×0.7)', inherited.weaponState.magExtension === 8 && Math.abs(inherited.weaponState.damageMultiplier - 1.2) < 1e-6 && Math.abs(inherited.weaponState.reloadTime - 4.2 * 0.7) < 0.02, { actual: inherited.weaponState });
-    assert('5.11 BUG: gatling magSize must keep its 200-round belt + inherited extension (200+8=208)', inherited.weaponState.magSize === 208, { expected: 208, actual: inherited.weaponState.magSize, note: 'src/weapons.js `_recomputeMagSize()` clamps every weapon to UPGRADE.magSizeMax=120, so importing/upgrading the gatling shrinks its 200-round belt to 120.' });
+    assert('5.10 per-weapon inheritance preserved (gatling magExt 8 / dmg ×1.2 / reload ×0.7)', inherited.weaponState.magExtension === 8 && Math.abs(inherited.weaponState.damageMultiplier - 1.2) < 1e-6 && Math.abs(inherited.weaponState.reloadTime - 3.8 * 0.7) < 0.02, { actual: inherited.weaponState });
+    assert('5.11 gatling magSize keeps its 300-round belt + inherited extension (300+8=308)', inherited.weaponState.magSize === 308, { expected: 308, actual: inherited.weaponState.magSize });
     assert('5.11b player caps inherit armor +50 / health +25 / damage reduction 10%', inherited.player.maxArmor === 150 && inherited.player.maxHealth === 125 && Math.abs(inherited.player.damageReduction - 0.1) < 1e-9, { actual: inherited.player });
     assert('5.12 HUD reflects the inheritance (3 owned slots, gatling active, /125 health)', inherited.hud.slots.filter((slot) => !slot.empty).length === 3 && inherited.hud.slots.some((slot) => slot.type === 'gatling' && slot.active) && inherited.hud.healthMax === '/125', { actual: inherited.hud });
     assert('5.13 entering the stage re-saved the inherited run state', sameJson(startApplied?.start?.run?.weapons?.owned, ['vxr7', 'rpg', 'gatling']) && startApplied?.start?.run?.player?.armorBonus === 50 && startApplied?.start?.difficulty === 'standard', { actual: startApplied?.start?.run });

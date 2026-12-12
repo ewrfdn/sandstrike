@@ -35,7 +35,7 @@ export const def = {
   },
 };
 
-// Cache the two extra primitives on the rig's own library. The existing
+// Cache the chassis primitives on the rig's own library. The existing
 // disposeUnitGeos lifecycle releases them, including when previews are switched.
 function primitives(b) {
   if (b.geos.scoutHull) return;
@@ -50,6 +50,9 @@ function primitives(b) {
   hull.center();
   b.geos.scoutHull = hull;
   b.geos.scoutCylinder = new THREE.CylinderGeometry(1, 1, 1, 20, 1);
+  const bezel = [[0.66, -0.33], [0.73, -0.5], [0.9, -0.5], [1, -0.24],
+    [1, 0.25], [0.86, 0.5], [0.66, 0.5], [0.66, -0.33]];
+  b.geos.scoutBezel = new THREE.LatheGeometry(bezel.map(([r, y]) => new THREE.Vector2(r, y)), 16);
 }
 
 /** Bevelled armour, baked into the same body/glow buckets as shared primitives. */
@@ -66,10 +69,10 @@ function disc(b, key, r, depth, x, y, z) {
   b.cyl(key, r, depth, x, y, z, Math.PI / 2, 0, 0, 'scoutCylinder');
 }
 
-function fastener(b, x, y, z, r = 0.008) {
+function fastener(b, x, y, z, r = 0.008, outward = -1) {
   disc(b, 'dark', r * 1.45, 0.006, x, y, z);
-  disc(b, 'trim', r, 0.009, x, y, z - 0.003);
-  b.box('dark', r * 1.05, r * 0.22, 0.003, x, y, z - 0.009);
+  b.cyl('trim', r, 0.009, x, y, z + outward * 0.003, Math.PI / 2, 0, 0, 'cyl6');
+  b.box('dark', r * 1.05, r * 0.22, 0.003, x, y, z + outward * 0.008);
 }
 
 /** Layered hip block: waist bands, articulated bearings, tassets and a rear power pack. */
@@ -98,7 +101,7 @@ function pelvis(b, M, def, { pw, ph, pd }) {
     b.cyl('trim', M.hipX * 0.32, 0.02, hx + side * M.hipX * 0.52, hy, 0, 0, 0, Math.PI / 2);
     plate(b, 'armor', pw * 0.22, ph * 0.74, pd * 0.8, side * pw * 0.48, -ph * 0.24, 0, 0, 0, side * -0.24);
     plate(b, 'trim', 0.02, ph * 0.52, pd * 0.34, side * pw * 0.6, -ph * 0.2, -pd * 0.1, 0, 0, side * -0.24);
-    fastener(b, side * pw * 0.4, ph * 0.02, pd * 0.4, 0.005);
+    fastener(b, side * pw * 0.4, ph * 0.02, pd * 0.4, 0.005, 1);
   }
   // rear power pack: armour lid, cooling louvres, warning lamp
   plate(b, 'dark', pw * 0.52, ph * 0.5, pd * 0.16, 0, -ph * 0.02, pd * 0.55);
@@ -140,6 +143,8 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
     b.beam('gun', side * (M.shoulderX + 0.04), M.shoulderY + 0.1, 0.055, side * (M.shoulderX + 0.085), M.shoulderY + 0.225, 0.055, 0.018);
     plate(b, 'armor', 0.047, 0.235, 0.105, side * (M.shoulderX + 0.074), M.shoulderY + 0.185, 0.055, 0, 0, side * 0.38);
     plate(b, 'trim', 0.05, 0.034, 0.106, side * (M.shoulderX + 0.095), M.shoulderY + 0.262, 0.055, 0, 0, side * 0.38);
+    b.box('dark', 0.018, 0.086, 0.009, side * (M.shoulderX + 0.074), M.shoulderY + 0.185, 0.001, 0, 0, side * 0.38);
+    b.box('accent', 0.011, 0.045, 0.007, side * (M.shoulderX + 0.074), M.shoulderY + 0.185, -0.003, 0, 0, side * 0.38);
     // Two-stage abdominal actuator and its end mounts.
     b.beam('gun', side * 0.153, cy - 0.05, -0.085, side * 0.125, 0.025, -0.08, 0.024);
     b.beam('trim', side * 0.143, cy - 0.15, -0.085, side * 0.125, 0.015, -0.08, 0.011);
@@ -166,9 +171,12 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
   // Rear avionics pack, raised perimeter rails, recessed cooling louvres.
   plate(b, 'gun', cw * 0.68, ch * 0.65, cd * 0.43, 0, cy + 0.02, cd * 0.53);
   plate(b, 'armor', cw * 0.53, ch * 0.42, 0.042, 0, cy + 0.055, cd * 0.755);
-  for (let i = 0; i < 6; i++) b.box('dark', cw * 0.37, 0.017, 0.016, 0, cy + 0.15 - i * 0.036, cd * 0.775, -0.2);
+  plate(b, 'dark', cw * 0.42, ch * 0.37, 0.018, 0, cy + 0.055, cd * 0.814);
+  for (let i = 0; i < 5; i++) b.box('gun', cw * 0.39, 0.014, 0.028, 0, cy + 0.132 - i * 0.038, cd * 0.851, -0.33);
   for (const side of [-1, 1]) {
     plate(b, 'trim', 0.024, ch * 0.48, 0.028, side * cw * 0.29, cy + 0.04, cd * 0.78);
+    fastener(b, side * cw * 0.23, cy + 0.158, cd * 0.812, 0.007, 1);
+    fastener(b, side * cw * 0.23, cy - 0.05, cd * 0.812, 0.007, 1);
     disc(b, 'dark', 0.038, 0.026, side * 0.1, cy - 0.16, cd * 0.77);
     disc(b, 'gun', 0.026, 0.032, side * 0.1, cy - 0.16, cd * 0.8);
   }
@@ -203,10 +211,9 @@ function head(b, M, def, { w, h, d, y }) {
   // Right monocular with hood, dark lens surround and a tiny optical highlight.
   const lx = w * 0.27, ly = y + h * 0.02;
   disc(b, 'gun', 0.047, 0.06, lx, ly, -d * 0.6);
-  disc(b, 'trim', 0.037, 0.024, lx, ly, -d * 0.715);
-  disc(b, 'dark', 0.029, 0.027, lx, ly, -d * 0.735);
-  disc(b, 'visor', 0.02, 0.009, lx, ly, -d * 0.79);
-  disc(b, 'core', 0.006, 0.011, lx - 0.005, ly + 0.006, -d * 0.802);
+  b.cyl('trim', 0.043, 0.049, lx, ly, -d * 0.715, Math.PI / 2, 0, 0, 'scoutBezel');
+  disc(b, 'dark', 0.029, 0.023, lx, ly, -d * 0.732);
+  b.sphere('visor', 0.021, lx, ly, -d * 0.764, 1, 1, 0.26);
   disc(b, 'dark', 0.017, 0.02, -w * 0.31, y - h * 0.05, -d * 0.61);
   disc(b, 'core', 0.008, 0.009, -w * 0.31, y - h * 0.05, -d * 0.655);
 

@@ -615,6 +615,42 @@
 }
 
 /* ------------------------------------------------------------------------ */
+/* LOOK switch (GAME = shipping post stack / RAW = ungraded)                 */
+/* ------------------------------------------------------------------------ */
+.mapv-look {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.mapv-look-btn {
+  margin-top: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 6px;
+  color: var(--mapv-dim);
+  letter-spacing: 0.1em;
+}
+
+.mapv-look-btn.on {
+  border-color: var(--mapv-hot);
+  background: #241a10;
+  color: var(--mapv-hot);
+}
+
+.mapv-look-cn {
+  color: var(--mapv-faint);
+  font-size: 8.5px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+}
+
+.mapv-look-btn.on .mapv-look-cn {
+  color: var(--mapv-sand);
+}
+
+/* ------------------------------------------------------------------------ */
 /* Narrow layouts                                                            */
 /* ------------------------------------------------------------------------ */
 @media (max-width: 760px) {

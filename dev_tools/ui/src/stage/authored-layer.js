@@ -16,7 +16,7 @@
  *          removed, extra, from, group }
  *   2. `buildAuthoredGroup(worldCtx, record, options)` builds ONE isolated copy of that
  *      instance with the map's real builder (`buildWorld(ctx)`), exactly like
- *      `src/world/placements.js` builds one placement. The build context is fresh
+ *      `src/world/shared/placements.js` builds one placement. The build context is fresh
  *      (StaticBatcher + request buckets) but shares the world's renderer / textures /
  *      materials / quality, so no GPU resource is duplicated. The built geometry keeps
  *      the object's base transform (what the layout says); the returned wrapper Group
@@ -57,14 +57,14 @@ import {
   getEditableCategory,
   listEditableObjects,
 } from '../../../../src/world/data/editable.js';
-import { StaticBatcher } from '../../../../src/world/batcher.js';
-import { ensureBatches } from '../../../../src/world/architecture.js';
+import { StaticBatcher } from '../../../../src/world/shared/batcher.js';
+import { ensureBatches } from '../../../../src/world/shared/batches.js';
 import {
   buildCloths,
   buildDecalsAndPosters,
   buildLanterns,
   buildPracticalLights,
-} from '../../../../src/world/dressing.js';
+} from '../../../../src/world/shared/dressing.js';
 import * as crateModule from '../../../../src/models/world/crate.js';
 import * as barrelModule from '../../../../src/models/world/barrel.js';
 import * as sandbagModule from '../../../../src/models/world/sandbag.js';
@@ -448,7 +448,7 @@ export function buildAuthoredData(worldCtx, category, entry = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Isolated build context (same shape as src/world/placements.js `makePlacementCtx`)
+// Isolated build context (same shape as src/world/shared/placements.js `makePlacementCtx`)
 // ---------------------------------------------------------------------------
 function emptyRequests() {
   return {
@@ -469,8 +469,19 @@ function emptyRequests() {
  * textures / materials / quality (no GPU resource duplication) while batches, request
  * buckets and the scene group are per-instance. `stage` stays `false` so the builders use
  * the map LOD (visual parity with the shipping world) instead of the showroom models.
+ *
+ * `isolated` / `isolatedIndex` tell builders that this context is a ONE-STATIC-INSTANCE
+ * build that lives outside `world.update()`: builders with a per-frame manager (e.g.
+ * `jungle-tree`'s P2 `JungleTreeLod`) must build plain static geometry instead, and can
+ * use the original layout index to keep the map's `index % variants` split. Without it a
+ * builder that defers its instances to a per-frame update emits an empty group, which the
+ * editor then cannot box-pick ("no collision box -> cannot select").
+ *
+ * @param {object} worldCtx live world build context
+ * @param {object} data narrowed single-instance map data
+ * @param {{isolatedIndex?:number}} [options]
  */
-function makeAuthoredCtx(worldCtx, data) {
+function makeAuthoredCtx(worldCtx, data, options = {}) {
   const group = new THREE.Group();
   const ctx = {
     scene: group,
@@ -501,6 +512,8 @@ function makeAuthoredCtx(worldCtx, data) {
     worldObjects: [],
     disposed: false,
     stage: false,
+    isolated: true,
+    isolatedIndex: Number.isFinite(options.isolatedIndex) ? Number(options.isolatedIndex) : 0,
   };
   ensureBatches(ctx);
   return { ctx, group };
@@ -741,7 +754,7 @@ export function buildAuthoredGroup(worldCtx, record, options = {}) {
     console.warn(`[authored-layer] data clone failed for "${record.id}"`, error);
     return null;
   }
-  const made = makeAuthoredCtx(worldCtx, data);
+  const made = makeAuthoredCtx(worldCtx, data, { isolatedIndex: record.index });
   const { ctx, group: built } = made;
 
   try {

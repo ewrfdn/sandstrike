@@ -16,20 +16,19 @@
  */
 import { clearNoiseCache } from './core.js';
 import { makeSand } from './sand.js';
-import { makeAdobe } from './adobe.js';
-import { makeStone } from './stone.js';
+import { bakedMaterialFiles, loadMaterialSet } from './load-baked.js';
+import { bakeBedrock } from './bedrock.js';
 import { makePaving } from './paving.js';
 import { makeWood } from './wood.js';
 import { makeCrate } from './crate.js';
-import { makeMetal } from './metal.js';
-import { makeRust } from './rust.js';
-import { makeSheetMetal } from './sheet-metal.js';
 import { makeSandbag } from './sandbag.js';
 import { makeCloth } from './cloth.js';
 import { makeBanners } from './banners.js';
 import { makePosterAtlas } from './posters.js';
 import { makeDecalAtlas } from './decals.js';
 import { makeRubber } from './rubber.js';
+import { makeFireCoal } from './fire-coal.js';
+import { makeTireRubber } from './tire-rubber.js';
 import { makeFrond } from './palm.js';
 import { makePalmTrunk } from './palm-trunk.js';
 import { makeIslandFloraTextures } from './island-flora.js';
@@ -62,16 +61,19 @@ export async function createTextureLibrary(renderer, { quality = 'high', onProgr
     clearNoiseCache();
   };
 
+  const files = await bakedMaterialFiles();
+  const load = async (id, rockBase) => { lib[id] = await loadMaterialSet(id, files, aniso, reg, rockBase); };
   const stages = [
     ['Sifting sand & wind ripples', () => { lib.sand = makeSand(aniso, reg); }],
-    ['Cracking adobe bricks', () => { lib.adobe = makeAdobe(aniso, reg); }],
-    ['Cutting sandstone blocks', () => { lib.stone = makeStone(aniso, reg); }],
+    ['Loading adobe bricks', () => load('adobe')],
+    ['Loading sandstone blocks', () => load('stone')],
     ['Laying stone paving', () => { lib.paving = makePaving(aniso, reg); }],
     ['Milling timber', () => { lib.wood = makeWood(aniso, reg); }],
     ['Stencilling crates', () => { lib.crate = makeCrate(aniso, reg); }],
-    ['Scratching painted steel', () => { lib.metal = makeMetal(aniso, reg); }],
-    ['Weathering rusted drums', () => { lib.rust = makeRust(aniso, reg); }],
-    ['Corrugating roof sheets', () => { lib.sheet = makeSheetMetal(aniso, reg); }],
+    ['Loading painted steel', () => load('metal')],
+    ['Loading weathered steel', () => load('rust')],
+    ['Loading worn drum paint', () => load('fuelDrum')],
+    ['Loading corrugated sheets', () => load('sheet')],
     ['Sewing sandbags', () => { lib.sandbag = makeSandbag(aniso, reg); }],
     ['Weaving cloth & awnings', () => { lib.cloth = makeCloth(aniso, reg); }],
     ['Painting site banners', () => { lib.banners = makeBanners(aniso, reg); }],
@@ -79,19 +81,25 @@ export async function createTextureLibrary(renderer, { quality = 'high', onProgr
     ['Spraying decals & stencils', () => { lib.decalAtlas = makeDecalAtlas(aniso, reg); }],
     ['Casting rubber & palms', () => {
       lib.rubber = makeRubber(aniso, reg);
+      lib.tireRubber = makeTireRubber(aniso, reg);
       lib.frond = makeFrond(aniso, reg);
     }],
+    ['Preparing charcoal', () => { lib.fireCoal = makeFireCoal(aniso, reg); }],
     ['Peeling palm boots', () => { lib.palmTrunk = makePalmTrunk(aniso, reg); }],
-    // Island map sets (src/textures/island-flora.js / island-structure.js, see
-    // ISLAND_ASSETS.md §3). Both aggregators are no-ops until their authors land the
-    // per-material modules; island materials fall back to existing sets meanwhile.
+    ['Loading coconut palms', () => Promise.all([load('coconutBark'), load('tropicalFrond'), load('coconutHusk')])],
     ['Growing jungle undergrowth', () => { makeIslandFloraTextures(aniso, reg, lib); }],
-    ['Weaving thatch & bamboo', () => { makeIslandStructureTextures(aniso, reg, lib); }],
+    ['Loading island structures', async () => {
+      let base;
+      const rockBase = () => base ??= bakeBedrock();
+      await load('bedrock', rockBase);
+      await load('mossStone', rockBase);
+      makeIslandStructureTextures(aniso, reg, lib);
+    }],
   ];
 
   for (let i = 0; i < stages.length; i++) {
     onProgress?.(i / stages.length, stages[i][0]);
-    stages[i][1]();
+    await stages[i][1]();
     // yield so the loading screen can repaint between heavy stages
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

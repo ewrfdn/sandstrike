@@ -743,12 +743,17 @@ export class GamepadControls {
 
   _applyNav(dirX, dirY) {
     const el = this._focusEl;
-    if (el && el.tagName === 'INPUT' && el.type === 'range') {
-      // Left/right tweak the focused range input instead of moving the ring.
-      if (dirX !== 0) {
-        this._adjustRange(dirX);
-        return;
+    if (dirX && el?.tagName === 'INPUT' && el.type === 'range') {
+      this._adjustRange(dirX);
+      return;
+    }
+    if (dirX && el?.tagName === 'SELECT') {
+      const next = el.selectedIndex + dirX;
+      if (next >= 0 && next < el.options.length) {
+        el.selectedIndex = next;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       }
+      return;
     }
     this._navigateSpatial(dirX, dirY);
   }
@@ -791,8 +796,8 @@ export class GamepadControls {
     }
     const el = this._focusEl;
     if (!el) return;
-    // Range inputs are adjusted with left/right; A does nothing on them (§3.5).
-    if (el.tagName === 'INPUT') return;
+    // Range inputs and settings dropdowns are adjusted with left/right.
+    if (el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
     if (el.disabled) return;
     try {
       el.click();
@@ -999,7 +1004,7 @@ export class GamepadControls {
     const deploy = this._deployEl || (this._deployEl = document.querySelector('[data-deploy]'));
     let nodes;
     if (settings) {
-      nodes = settings.querySelectorAll('button:not([disabled]), input[type="range"]');
+      nodes = settings.querySelectorAll('button:not([disabled]), input[type="range"], select[data-antialiasing]');
     } else if (deploy && deploy.classList.contains('is-open')) {
       nodes = deploy.querySelectorAll('[data-deploy-value]');
     } else {
@@ -1036,7 +1041,7 @@ export class GamepadControls {
     let out = tag;
     if (tag === 'input' && el.type) out += '[type="' + el.type + '"]';
     let matched = false;
-    const attrs = ['data-action', 'data-deploy-value', 'data-set', 'data-quality-value', 'data-difficulty-value'];
+    const attrs = ['data-action', 'data-deploy-value', 'data-set', 'data-quality-value', 'data-resolution-value', 'data-effect', 'data-difficulty-value'];
     for (let i = 0; i < attrs.length; i++) {
       const value = el.getAttribute(attrs[i]);
       if (value !== null && value !== '') {

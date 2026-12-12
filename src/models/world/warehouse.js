@@ -1,79 +1,362 @@
-import { addWindow, baseBox, boxBatch, cylinderBatch, makeSign } from '../core.js';
+/**
+ * SANDSTRIKE // modular desert industrial warehouse block (`warehouse`).
+ *
+ * Standalone previewable & editable architectural module; also assembled for every
+ * `ctx.data.layout.blocks` record on `outpost-07`.
+ *
+ * Structural & visual fixes over the legacy builder:
+ *   - Windows adapt to block depth (`d >= 3.6` -> 2 windows, `d < 3.6` -> 1 centered
+ *     window) so the 2.5 m annex blocks never have windows hanging off into the passage.
+ *   - Roof layers are properly stacked: wall-plate cornice -> courtyard masonry parapet
+ *     with stone coping -> timber rafters spanning X -> corrugated steel roof sheet
+ *     resting cleanly ON TOP of rafters with flashing & lane eaves fascia (zero rafters
+ *     poking through metal sheets; parapet seated on masonry, not corrugated steel).
+ *   - Courtyard drainpipe is wall-clamped via 4 bolted iron collars, begins at a roof
+ *     rainwater hopper box, and discharges through an angled spout onto a grounded stone
+ *     splash block (zero wall gap, zero ground float).
+ *   - Double steel loading doors sit on a grounded stone apron with overhead sliding
+ *     track rail, roller hangers, stiffening ribs, and non-overlapping flanking windows.
+ *   - Passageway portal (`b.door`) adds dressed jambs, heavy lintel, timber ceiling
+ *     soffit beams, and a solid masonry header bridge so the A LONG / B TUNNEL signs
+ *     mount flush on BOTH faces of solid masonry instead of floating in thin air.
+ */
+import {
+  addWindow,
+  baseBox,
+  boxBatch,
+  makeSign,
+  rodBetween,
+} from '../core.js';
+import {
+  addQuoinColumn,
+  addStonePlinth,
+  bevelBox,
+} from './arch-kit.js';
+import { cylGeo, put } from './detail.js';
 
-export const meta = { id: 'warehouse', kind: 'world', group: 'architecture', label: '仓库块 · WAREHOUSE BLOCK' };
+export const meta = {
+  id: 'warehouse',
+  kind: 'world',
+  group: 'architecture',
+  label: '仓库块 · WAREHOUSE BLOCK',
+};
 
-/** Preview builder (stage/WebUI): applies the stage layout, then builds the model. */
-export function build(ctx) {
-  ctx.data.layout.blocks = [{ x: 0, z: 0, w: 5.5, d: 4.0, h: 5.4, lane: 'A LONG', door: null }];
-  buildWorld(ctx);
+/** Build ONE desert warehouse block (plus optional passage portal `b.door`). */
+export function buildWarehouseBlock(ctx, b) {
+  const hw = b.w / 2;
+  const hd = b.d / 2;
+  const courtyardFace = b.x > 0 ? -1 : 1;
+  const laneFace = -courtyardFace;
+  const cfWallX = b.x + courtyardFace * hw;
+  const lfWallX = b.x + laneFace * hw;
+  const cfX = cfWallX + courtyardFace * 0.006;
+  const lfX = lfWallX + laneFace * 0.006;
+
+  // 1. Main adobe body + grounded stepped stone plinth + corner sandstone quoins
+  baseBox(ctx, 'adobe', b.x, b.z, b.w, b.h, b.d, { tile: 2.6 });
+  addStonePlinth(ctx, b.x, b.z, b.w, b.d, 0.90, { extraW: 0.22, extraD: 0.14, capH: 0.12 });
+
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      addQuoinColumn(ctx, {
+        cornerX: b.x + sx * hw,
+        cornerZ: b.z + sz * hd,
+        sx,
+        sz,
+        y0: 0.89,
+        y1: b.h - 0.08,
+        courseH: 0.48,
+        longLen: 0.42,
+        shortLen: 0.26,
+        protrude: 0.075,
+      });
+    }
+  }
+
+  // 2. Properly stacked roof assembly (wall plate -> parapet & rafters -> corrugated sheet)
+  bevelBox(ctx, 'stoneDark', b.x, b.h - 0.02, b.z, b.w + 0.20, 0.16, b.d + 0.18, { bevel: 0.016, tile: 1.9 });
+
+  // Courtyard-side masonry parapet seated directly on the courtyard wall edge
+  const paraT = 0.30;
+  const paraH = 0.66;
+  const paraX = b.x + courtyardFace * (hw - paraT / 2);
+  bevelBox(ctx, 'adobe', paraX, b.h + 0.06 + paraH / 2, b.z, paraT, paraH, b.d + 0.06, { bevel: 0.014, tile: 1.9 });
+  bevelBox(ctx, 'stone', paraX, b.h + 0.06 + paraH + 0.05, b.z, paraT + 0.08, 0.11, b.d + 0.14, {
+    bevel: 0.016,
+    tile: 1.8,
+  });
+
+  // Timber rafters running across X (from parapet inner face to lane eaves overhang)
+  const roofInnerX = b.x + courtyardFace * (hw - paraT);
+  const roofOuterX = b.x + laneFace * (hw + 0.36);
+  const roofMidX = (roofInnerX + roofOuterX) * 0.5;
+  const roofSpanX = Math.abs(roofOuterX - roofInnerX);
+  const rafterCount = b.d >= 3.5 ? 4 : 3;
+  const rafterSpanZ = Math.max(0.6, b.d - 0.54);
+  for (let i = 0; i < rafterCount; i++) {
+    const rz = b.z - rafterSpanZ / 2 + (rafterCount > 1 ? (i / (rafterCount - 1)) * rafterSpanZ : 0);
+    bevelBox(ctx, 'woodDark', roofMidX, b.h + 0.14, rz, roofSpanX - 0.06, 0.16, 0.13, { bevel: 0.01, tile: 1.4 });
+  }
+  // Lane-side eaves fascia board closing the rafter tails
+  bevelBox(ctx, 'wood', roofOuterX - laneFace * 0.04, b.h + 0.15, b.z, 0.08, 0.18, b.d + 0.24, {
+    bevel: 0.008,
+    tile: 1.4,
+  });
+  // Corrugated steel roof deck seated STRICTLY ON TOP of the rafters (y = b.h + 0.22 .. 0.31)
+  boxBatch(ctx, 'sheet', roofMidX, b.h + 0.265, b.z, roofSpanX + 0.08, 0.09, b.d + 0.28, { tile: 1.65 });
+  // Metal parapet flashing sealing the joint between corrugated sheet and courtyard parapet
+  bevelBox(ctx, 'metalDark', roofInnerX + laneFace * 0.05, b.h + 0.33, b.z, 0.12, 0.12, b.d + 0.20, {
+    bevel: 0.006,
+    tile: 1.1,
+  });
+
+  // 3. Courtyard facade: dimension-safe barred windows, wall-clamped drainpipe & clear-band poster
+  const cfPosterRy = courtyardFace > 0 ? Math.PI / 2 : -Math.PI / 2;
+  if (b.d >= 3.6) {
+    for (const s of [-1, 1]) {
+      addWindow(ctx, {
+        x: cfX,
+        y: 3.58,
+        z: b.z + s * 1.08,
+        nx: courtyardFace,
+        nz: 0,
+        w: 0.72,
+        h: 0.92,
+        shutters: false,
+        bars: true,
+      });
+    }
+
+    // Wall-clamped rainwater drainpipe running continuously from roof hopper to stone splash block
+    const pipeX = cfWallX + courtyardFace * 0.105;
+    const pipeZ = b.z;
+    // Rainwater collector hopper box bolted directly below the parapet scupper
+    bevelBox(ctx, 'metalDark', cfWallX + courtyardFace * 0.13, b.h - 0.04, pipeZ, 0.26, 0.26, 0.30, {
+      bevel: 0.01,
+      tile: 1.0,
+    });
+    // Vertical pipe shaft (0.24 -> hopper bottom)
+    const pipeBot = 0.24;
+    const pipeTop = b.h - 0.14;
+    const pipeLen = Math.max(0.5, pipeTop - pipeBot);
+    put(ctx, 'rust', cylGeo(0.072, 0.072, pipeLen, { radial: 10, tile: 1.5 }), pipeX, pipeBot + pipeLen / 2, pipeZ);
+    // Bolted iron wall clamp brackets anchoring pipe firmly to masonry
+    for (const cy of [1.05, 2.20, 3.35, 4.45]) {
+      if (cy >= pipeTop - 0.12) continue;
+      bevelBox(ctx, 'metalDark', cfWallX + courtyardFace * 0.06, cy, pipeZ, 0.14, 0.065, 0.19, {
+        bevel: 0.005,
+        tile: 0.8,
+      });
+    }
+    // Discharge kick-out elbow + grounded stone splash block (y = 0..0.09)
+    rodBetween(ctx, 'rust', pipeX, pipeBot + 0.04, pipeZ, pipeX + courtyardFace * 0.11, 0.11, pipeZ, 0.072, 8);
+    bevelBox(ctx, 'stoneDark', pipeX + courtyardFace * 0.07, 0.045, pipeZ, 0.30, 0.09, 0.34, {
+      bevel: 0.01,
+      tile: 1.2,
+    });
+
+    // Hostile poster cleanly inside the clear northern masonry bay (never touches passage or drainpipe)
+    ctx.req.posters.push({
+      x: cfWallX + courtyardFace * 0.024,
+      y: 1.85,
+      z: b.z + 1.05,
+      ry: cfPosterRy,
+      cell: 'hostile',
+      w: 0.92,
+      h: 1.56,
+    });
+  } else {
+    // Compact annex block (d = 2.5): single centered barred window (zero corner overhang!)
+    addWindow(ctx, {
+      x: cfX,
+      y: 3.58,
+      z: b.z,
+      nx: courtyardFace,
+      nz: 0,
+      w: 0.76,
+      h: 0.92,
+      shutters: false,
+      bars: true,
+    });
+  }
+
+  // 4. Lane facade: industrial sliding loading doors, framed lane sign & non-overlapping windows
+  const signY = Math.min(b.h - 0.78, 4.22);
+  const lfSignRy = laneFace > 0 ? Math.PI / 2 : -Math.PI / 2;
+  if (b.d > 3.2) {
+    const doubleW = 2.56;
+    const doorH = 2.94;
+    // Grounded stone loading apron / threshold (y = 0 .. 0.10)
+    bevelBox(ctx, 'stoneDark', lfWallX + laneFace * 0.12, 0.05, b.z, 0.28, 0.10, doubleW + 0.46, {
+      bevel: 0.012,
+      tile: 1.6,
+    });
+    // Heavy industrial rust steel door frame jambs + lintel
+    for (const s of [-1, 1]) {
+      bevelBox(ctx, 'rust', lfWallX + laneFace * 0.055, doorH / 2 + 0.05, b.z + s * (doubleW / 2 + 0.09), 0.16, doorH + 0.10, 0.18, {
+        bevel: 0.01,
+        tile: 1.5,
+      });
+    }
+    bevelBox(ctx, 'rust', lfWallX + laneFace * 0.065, doorH + 0.13, b.z, 0.18, 0.20, doubleW + 0.40, {
+      bevel: 0.012,
+      tile: 1.5,
+    });
+    // Overhead steel sliding track rail + wall mounting brackets + door roller carriages
+    const railY = doorH + 0.28;
+    bevelBox(ctx, 'metalDark', lfWallX + laneFace * 0.13, railY, b.z, 0.08, 0.09, doubleW + 0.74, {
+      bevel: 0.006,
+      tile: 1.2,
+    });
+    for (const dz of [-doubleW / 2 - 0.22, -doubleW / 4, doubleW / 4, doubleW / 2 + 0.22]) {
+      bevelBox(ctx, 'metalDark', lfWallX + laneFace * 0.06, railY, b.z + dz, 0.14, 0.07, 0.07, { bevel: 0.004, tile: 0.8 });
+    }
+    // Dark interior recess behind doors (2 cm behind leaves -> zero z-fighting)
+    boxBatch(ctx, 'dark', lfWallX + laneFace * 0.025, doorH / 2 + 0.04, b.z, 0.06, doorH - 0.04, doubleW - 0.06, { tile: 1 });
+    // Twin ribbed steel sliding door leaves + roller straps + pull handles
+    const leafW = doubleW / 2 - 0.04;
+    for (const s of [-1, 1]) {
+      const lz = b.z + s * (doubleW / 4);
+      bevelBox(ctx, 'metal', lfWallX + laneFace * 0.095, doorH / 2 + 0.05, lz, 0.08, doorH - 0.08, leafW, {
+        bevel: 0.008,
+        tile: 1.5,
+      });
+      // Horizontal stiffening ribs across each steel leaf
+      for (const ry of [0.65, 1.52, 2.38]) {
+        bevelBox(ctx, 'metalDark', lfWallX + laneFace * 0.142, ry, lz, 0.032, 0.08, leafW - 0.06, {
+          bevel: 0.004,
+          tile: 1.0,
+        });
+      }
+      // Roller hanger straps tying top of each leaf to overhead sliding track
+      for (const hOff of [-leafW * 0.32, leafW * 0.32]) {
+        bevelBox(ctx, 'metalDark', lfWallX + laneFace * 0.142, doorH + 0.06, lz + hOff, 0.03, 0.44, 0.07, {
+          bevel: 0.004,
+          tile: 0.8,
+        });
+      }
+      // Heavy vertical pull bar near center seam
+      bevelBox(ctx, 'rust', lfWallX + laneFace * 0.165, 1.38, b.z + s * 0.14, 0.05, 0.32, 0.045, {
+        bevel: 0.004,
+        tile: 0.7,
+      });
+    }
+
+    // Framed lane sign centered cleanly above the loading door track
+    const accent = b.lane === 'A LONG' ? '#8f3b2a' : '#2f6470';
+    bevelBox(ctx, 'metalDark', lfWallX + laneFace * 0.035, signY, b.z, 0.08, 0.88, 1.78, { bevel: 0.01, tile: 1.2 });
+    makeSign(ctx, {
+      text: b.lane,
+      sub: b.lane === 'A LONG' ? '长 道 / A' : '隧 道 / B',
+      x: lfWallX + laneFace * 0.082,
+      y: signY,
+      z: b.z,
+      ry: lfSignRy,
+      w: 1.66,
+      h: 0.78,
+      seed: b.x > 0 ? 141 : 142,
+      accent,
+    });
+    // Compact flanking barred windows cleanly clear of the framed sign
+    if (b.d >= 3.8) {
+      for (const s of [-1, 1]) {
+        addWindow(ctx, {
+          x: lfX,
+          y: signY,
+          z: b.z + s * 1.40,
+          nx: laneFace,
+          nz: 0,
+          w: 0.44,
+          h: 0.62,
+          shutters: false,
+          bars: true,
+        });
+      }
+    }
+  } else {
+    // Compact annex lane face (d = 2.5): single centered barred high window
+    addWindow(ctx, {
+      x: lfX,
+      y: Math.min(b.h - 0.96, 4.04),
+      z: b.z,
+      nx: laneFace,
+      nz: 0,
+      w: 0.76,
+      h: 0.90,
+      shutters: false,
+      bars: true,
+    });
+  }
+
+  // 5. Walk-through passage portal & masonry header bridge (`b.door`)
+  if (b.door) {
+    const d = b.door;
+    // Dressed stone passage jambs standing 4 cm proud of both adobe passage walls (zero z-fight!)
+    for (const s of [-1, 1]) {
+      const jz = d.z + s * (d.w / 2 + 0.08);
+      bevelBox(ctx, 'stone', b.x, d.h / 2, jz, b.w + 0.16, d.h, 0.24, { bevel: 0.018, tile: 1.85 });
+      // Grounded jamb base plinth & impost capital supporting the stone lintel
+      bevelBox(ctx, 'stoneDark', b.x, 0.26, jz, b.w + 0.26, 0.52, 0.30, { bevel: 0.018, tile: 1.75 });
+      bevelBox(ctx, 'stoneDark', b.x, d.h - 0.10, jz, b.w + 0.26, 0.20, 0.30, { bevel: 0.016, tile: 1.75 });
+    }
+    // Timber ceiling soffit beams visible inside the walk-through passage
+    for (const bx of [-1.8, 0, 1.8]) {
+      bevelBox(ctx, 'woodDark', b.x + bx, d.h - 0.06, d.z, 0.20, 0.14, d.w + 0.08, { bevel: 0.01, tile: 1.4 });
+    }
+    // Heavy bevelled stone lintel spanning the passage
+    const lintelH = 0.48;
+    bevelBox(ctx, 'stone', b.x, d.h + lintelH / 2, d.z, b.w + 0.28, lintelH, d.w + 0.50, {
+      bevel: 0.02,
+      tile: 1.9,
+    });
+    // Solid masonry parapet header bridge above lintel so signs mount flush on solid stone/adobe!
+    const headerBot = d.h + lintelH - 0.02;
+    const headerH = 1.04;
+    const headerTop = headerBot + headerH;
+    bevelBox(ctx, 'adobe', b.x, headerBot + headerH / 2, d.z, b.w - 0.02, headerH, d.w + 0.14, {
+      bevel: 0.016,
+      tile: 2.2,
+    });
+    bevelBox(ctx, 'stone', b.x, headerTop + 0.06, d.z, b.w + 0.20, 0.14, d.w + 0.30, {
+      bevel: 0.018,
+      tile: 1.85,
+    });
+
+    // Double-sided passage header signs bolted flush to BOTH courtyard & lane faces of the bridge!
+    const signCenterY = headerBot + headerH * 0.52;
+    const subText = b.lane === 'A LONG' ? 'A 长 道' : 'B 隧 道';
+    const accent = b.lane === 'A LONG' ? '#8f3b2a' : '#2f6470';
+    for (const faceSign of [courtyardFace, laneFace]) {
+      const fx = b.x + faceSign * (b.w / 2);
+      bevelBox(ctx, 'woodDark', fx + faceSign * 0.02, signCenterY, d.z, 0.08, 0.96, 2.52, {
+        bevel: 0.01,
+        tile: 1.3,
+      });
+      makeSign(ctx, {
+        text: b.lane,
+        sub: subText,
+        x: fx + faceSign * 0.068,
+        y: signCenterY,
+        z: d.z,
+        ry: faceSign > 0 ? Math.PI / 2 : -Math.PI / 2,
+        w: 2.40,
+        h: 0.86,
+        seed: 150 + Math.round(b.x) + (faceSign > 0 ? 1 : 0),
+        accent,
+      });
+    }
+  }
 }
 
-/**
- * Map assembly builder: builds every instance from ctx.data.layout.
- * Moved verbatim from world.js buildWarehouseBlocks().
- */
+/** Preview builder (stage/WebUI & editor placements): one standalone warehouse block at origin. */
+export function build(ctx) {
+  buildWarehouseBlock(ctx, { x: 0, z: 0, w: 5.5, d: 4.0, h: 5.4, lane: 'A LONG', door: null });
+}
+
+/** Map assembly builder: builds every instance from `ctx.data.layout.blocks`. */
 export function buildWorld(ctx) {
   const L = ctx.data.layout;
-  for (const b of L.blocks) {
-    baseBox(ctx, 'adobe', b.x, b.z, b.w, b.h, b.d, { tile: 2.6 });
-    baseBox(ctx, 'stone', b.x, b.z, b.w + 0.24, 0.9, b.d + 0.24, { tile: 2.05 });
-    boxBatch(ctx, 'stone', b.x, b.h + 0.04, b.z, b.w + 0.12, 0.24, b.d + 0.12, { tile: 2.0 });
-    // corrugated roof sheet with a slight lean
-    boxBatch(ctx, 'sheet', b.x, b.h + 0.36, b.z, b.w + 0.7, 0.1, b.d + 0.7, { tile: 1.7, ry: 0, });
-    for (let i = 0; i < 4; i++) {
-      boxBatch(ctx, 'wood', b.x - b.w / 2 + 0.4 + i * (b.w / 3), b.h + 0.22, b.z, 0.14, 0.4, b.d + 0.9, { tile: 1.4 });
-    }
-    const courtyardFace = b.x > 0 ? -1 : 1;
-    const laneFace = -courtyardFace;
-    const cfX = b.x + courtyardFace * (b.w / 2 + 0.01);
-    const lfX = b.x + laneFace * (b.w / 2 + 0.01);
-    // roof parapet must sit on the courtyard roof edge (it used to run across the roof
-    // centre, along X, floating on the middle of the slab)
-    boxBatch(ctx, 'adobe', b.x + courtyardFace * (b.w / 2 - 0.14), b.h + 0.64, b.z, 0.28, 0.55, b.d + 0.12, { tile: 1.8 });
-    // courtyard side: high windows + poster + drainpipe
-    for (let i = 0; i < 2; i++) {
-      addWindow(ctx, { x: cfX, y: 3.3, z: b.z - 1.5 + i * 3.0, nx: courtyardFace, nz: 0, w: 0.75, h: 1.1, shutters: false });
-    }
-    ctx.req.posters.push({ x: cfX + courtyardFace * 0.02, y: 1.7, z: b.z + 1.2, ry: courtyardFace > 0 ? Math.PI / 2 : -Math.PI / 2, cell: 'hostile', w: 1.0, h: 1.8 });
-    // drainpipe in the clear band between the two courtyard windows
-    cylinderBatch(ctx, 'rust', cfX + courtyardFace * 0.22, 2.2, b.z + 0.15, 0.13, 0.13, 4.2, 7);
-    // lane side: big loading door + signage + windows
-    if (b.d > 3) {
-      const doubleW = 3.0;
-      boxBatch(ctx, 'rust', lfX + laneFace * 0.02, 1.75, b.z, 0.16, 3.3, doubleW + 0.3, { tile: 1.6 });
-      for (const s of [-1, 1]) {
-        boxBatch(ctx, 'metal', lfX + laneFace * 0.1, 1.5, b.z + s * (doubleW / 4), 0.12, 2.9, doubleW / 2 - 0.08, { tile: 1.5 });
-      }
-      // dark recess backing: keep it 0.02 m behind the rust plate's outer face
-      // (0.06 put both faces on x = lfX +/- 0.1 and they z-fought in the door gap)
-      boxBatch(ctx, 'dark', lfX + laneFace * 0.04, 1.6, b.z, 0.08, 3.0, doubleW - 0.2, { tile: 1 });
-      makeSign(ctx, {
-        text: b.lane, sub: b.lane === 'A LONG' ? '长 道 / A' : '隧 道 / B',
-        x: lfX + laneFace * 0.2, y: 4.05, z: b.z, ry: laneFace > 0 ? Math.PI / 2 : -Math.PI / 2,
-        w: 2.0, h: 1.25, seed: b.x > 0 ? 141 : 142, accent: b.lane === 'A LONG' ? '#8f3b2a' : '#2f6470',
-      });
-    }
-    for (let i = 0; i < 2; i++) {
-      addWindow(ctx, { x: lfX, y: 4.4, z: b.z - 1.4 + i * 2.8, nx: laneFace, nz: 0, w: 0.6, h: 0.8, shutters: false });
-    }
-    // lintel over the doorway gap between block segment pairs (the passage is a real
-    // walk-through: the old black backing plane across its centre has been removed)
-    if (b.door) {
-      const d = b.door;
-      boxBatch(ctx, 'stone', b.x, d.h + 0.28, d.z, b.w + 0.3, 0.5, d.w + 0.5, { tile: 1.9 });
-      // Side posts. The 0.24 m slab is centred so its passage-facing face stands
-      // 0.03 m PROUD of the adobe block face. At 0.12 the slab face was exactly
-      // coplanar with the block face (z = d.z +/- d.w/2), so the two opaque surfaces
-      // z-fought over ~12 m2 of each passage wall and strobed between the stone and
-      // adobe textures whenever the camera moved.
-      for (const s of [-1, 1]) {
-        boxBatch(ctx, 'stone', b.x, d.h / 2, d.z + s * (d.w / 2 + 0.09), b.w + 0.2, d.h, 0.24, { tile: 1.8 });
-      }
-      makeSign(ctx, {
-        text: b.lane, sub: b.lane === 'A LONG' ? 'A 长 道' : 'B 隧 道',
-        x: b.x, y: d.h + 0.85, z: d.z + (b.x > 0 ? 0 : 0), ry: Math.PI / 2,
-        w: 2.6, h: 1.1, seed: 150 + Math.round(b.x),
-      });
-    }
+  for (const b of L.blocks ?? []) {
+    buildWarehouseBlock(ctx, b);
   }
 }

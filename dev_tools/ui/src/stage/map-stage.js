@@ -7,6 +7,17 @@
  * so what the viewer shows is what actually ships. Nothing here is part of the
  * game bundle; only `dev_tools/ui` imports it.
  *
+ * LOOK PARITY (the reason this file imports src/render/look.js):
+ * building the same world is not enough — the shipping image is
+ *   `createWorld()` -> shared material polish -> PostFX (HDR MSAA -> SSAO ->
+ *   bloom -> sun shafts -> SandGrade -> ACES output)
+ * and the dev stage used to stop after the first step, so the preview was
+ * flat/ungraded (no bloom, no sun shafts, no contact shadows, different exposure).
+ * The stage now constructs the renderer and the post stack through the shared
+ * look module, so game and dev tools render through one definition. The previous
+ * ungraded path is still available as `setLookMode('raw')` (see MapViewer /
+ * MapEditor look toggles, `?look=raw`).
+ *
  * The React panel (components/MapViewer.jsx) drives the controller returned by
  * `createMapStage()`; this module makes no assumptions beyond a canvas element,
  * so a plain probe page can drive it too.
@@ -26,8 +37,16 @@
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../../../src/config/game.js';
-import { QUALITY_SETTINGS } from '../../../../src/world/quality.js';
+import { QUALITY_SETTINGS } from '../../../../src/world/shared/quality.js';
 import { createWorld, listMaps, DEFAULT_MAP_ID } from '../../../../src/world/index.js';
+import {
+  LOOK,
+  basePixelRatio,
+  configureRendererLook,
+  createGameLook,
+  describeLook,
+  polishSceneForGameLook,
+} from '../../../../src/render/look.js';
 
 // ---------------------------------------------------------------------------
 // Tuning
@@ -51,6 +70,18 @@ const DEFAULT_SPEED = 12;
 const BOOST_MULTIPLIER = 4;
 /** onFrame cadence: ~5 Hz, enough for a status HUD without re-rendering React 60x/s. */
 const FRAME_REPORT_INTERVAL = 200;
+/**
+ * Overview bloom assist (dev-tools only). The shipping bloom is tuned for the
+ * 1.7 m player camera: from a 70 m bird's-eye overview the island's thousands of
+ * sub-pixel foliage/specular highlights all fall inside the bloom radius at once
+ * and the plan view saturates to white, hiding the layout. Rather than change the
+ * shipping look, the stage fades the bloom strength out with camera *altitude*:
+ * at or below BLOOM_ALTITUDE_FADE.start the strength is exactly the game's (eye
+ * level previews stay pixel-faithful), and it reaches 0 at BLOOM_ALTITUDE_FADE.end
+ * — which only the big island overview (≈70 m) reaches; the 66 m outpost overview
+ * (≈33 m) keeps its full bloom.
+ */
+const BLOOM_ALTITUDE_FADE = Object.freeze({ start: 45, end: 68 });
 
 /** Keyboard codes the free-fly camera consumes (everything else is left to the app). */
 const CONTROL_CODES = new Set([
@@ -69,6 +100,20 @@ const CONTROL_CODES = new Set([
 ]);
 
 const QUALITY_IDS = Object.keys(QUALITY_SETTINGS);
+
+/**
+ * `?look=game|raw` — GAME (the shipping post stack) is the default; RAW keeps the
+ * pre-look dev behaviour (ungraded direct render) for pipeline debugging.
+ * @param {string} [search] defaults to the current `window.location.search`
+ * @returns {'game'|'raw'}
+ */
+export function resolveInitialLookMode(search = typeof window !== 'undefined' ? window.location.search : '') {
+  try {
+    return new URLSearchParams(search).get('look') === 'raw' ? 'raw' : 'game';
+  } catch (error) {
+    return 'game';
+  }
+}
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const clamp01 = (value) => clamp(value, 0, 1);
@@ -92,7 +137,7 @@ function isTypingTarget(target) {
  *
  * @param {object} options
  * @param {HTMLCanvasElement} options.canvas canvas the renderer draws into
- * @param {string} [options.quality] one of src/world/quality.js ids (default 'high')
+ * @param {string} [options.quality] one of src/world/shared/quality.js ids (default 'high')
  * @param {object} [options.worldOptions] extra options forwarded to `createWorld()`
  *        (the map editor passes `{ skipPlacements: true }`); never stored.
  * @param {{onPointerDown?:Function,onPointerMove?:Function,onPointerUp?:Function,onDeactivate?:Function}|null} [options.interaction]
@@ -125,15 +170,19 @@ export function createMapStage({
   }
 
   // -------------------------------------------------------------------------
-  // Renderer / scene / camera — mirrors src/main.js so the preview is faithful.
+  // Renderer / scene / camera — explicitly the SAME display chain as src/main.js
+  // (see src/render/look.js): renderer flags, ACES/sRGB, exposure, shadow type,
+  // per-tier pixel-ratio caps and the post stack (bloom / rays / SSAO / grade).
+  // Anything the game adds to its image belongs in that shared module, so this
+  // stage cannot drift back into a flat, ungraded preview.
   // -------------------------------------------------------------------------
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
-  renderer.shadowMap.enabled = quality !== 'lowest';
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  let stageQuality = QUALITY_IDS.includes(quality) ? quality : 'high';
+  const renderer = new THREE.WebGLRenderer({ canvas, ...LOOK.rendererOptions });
+  configureRendererLook(renderer, { quality: stageQuality });
+  renderer.setPixelRatio(basePixelRatio(stageQuality));
+  // The GAME LOOK chain draws several passes per frame; reset the counters once
+  // per frame instead (see renderOnce) so the HUD reports the whole frame.
+  renderer.info.autoReset = false;
 
   canvas.style.display = 'block';
   canvas.style.width = '100%';
@@ -151,7 +200,6 @@ export function createMapStage({
   // -------------------------------------------------------------------------
   // Stage state
   // -------------------------------------------------------------------------
-  let stageQuality = QUALITY_IDS.includes(quality) ? quality : 'high';
   let disposed = false;
   let active = false;
   let world = null;
@@ -160,6 +208,19 @@ export function createMapStage({
   let mapId = null;
   let mapName = null;
   let style = null;
+
+  /**
+   * How the scene is imaged:
+   *   'game' — through `src/render/look.js` (bloom, sun shafts, SSAO, SandGrade,
+   *            ACES) exactly like the shipping game;
+   *   'raw'  — plain `renderer.render()`, no post stack (pre-look dev behaviour,
+   *            useful to inspect ungraded geometry / diagnose the pipeline).
+   */
+  let lookMode = 'game';
+  /** Live PostFX instance while the GAME look is active (null in RAW / before a world). */
+  let look = null;
+  /** Shipping bloom strength of the live post stack (null until first measured). */
+  let bloomBaseStrength = null;
 
   let yaw = 0;
   let pitch = 0;
@@ -395,17 +456,88 @@ export function createMapStage({
   }
 
   // -------------------------------------------------------------------------
+  // GAME LOOK pipeline (shared with src/main.js through src/render/look.js)
+  // -------------------------------------------------------------------------
+  /** Canvas CSS size, the size both the renderer and the composer draw at. */
+  function viewportSize() {
+    return {
+      width: Math.max(1, Math.round(canvas.clientWidth || canvas.width || 1)),
+      height: Math.max(1, Math.round(canvas.clientHeight || canvas.height || 1)),
+    };
+  }
+
+  /** Throw the post stack away (map swap / RAW mode / dispose). */
+  function disposeLook() {
+    if (!look) return;
+    try {
+      look.dispose();
+    } catch (error) {
+      console.warn('[map-stage] GAME LOOK dispose failed', error);
+    }
+    look = null;
+    bloomBaseStrength = null;
+  }
+
+  /** Metres between the fly camera and the walkable ground below it. */
+  function cameraAltitude() {
+    const ground = world && typeof world.groundHeight === 'function'
+      ? world.groundHeight(camera.position.x, camera.position.z)
+      : 0;
+    return camera.position.y - (Number.isFinite(ground) ? ground : 0);
+  }
+
+  /**
+   * Overview bloom assist (dev-tools only, see BLOOM_ALTITUDE_FADE): the shipping
+   * bloom strength is kept verbatim at eye level and faded out by overview
+   * altitude, so the plan view stays readable without touching the game look.
+   */
+  function applyOverviewBloomAssist() {
+    if (!look || !look.bloom) return;
+    if (bloomBaseStrength === null) bloomBaseStrength = look.bloom.strength;
+    const span = BLOOM_ALTITUDE_FADE.end - BLOOM_ALTITUDE_FADE.start;
+    const fade = 1 - clamp((cameraAltitude() - BLOOM_ALTITUDE_FADE.start) / span, 0, 1);
+    look.bloom.strength = bloomBaseStrength * fade;
+  }
+
+  /**
+   * Ensure the post stack matches `lookMode` + the built world. `createGameLook()`
+   * resolves the scene's sun on its first update, so it must run after
+   * `createWorld()`; before that (and in RAW mode) this is a no-op.
+   */
+  function syncLook() {
+    if (disposed) return null;
+    if (lookMode !== 'game' || !world) {
+      disposeLook();
+      return null;
+    }
+    if (look) return look;
+    try {
+      look = createGameLook(renderer, scene, camera, { quality: stageQuality, mapStyle: style });
+      const { width, height } = viewportSize();
+      look.setSize(width, height);
+    } catch (error) {
+      // A broken post stack must never kill the editor: fall back to RAW rendering.
+      console.warn('[map-stage] GAME LOOK unavailable — rendering RAW instead', error);
+      disposeLook();
+    }
+    return look;
+  }
+
+  // -------------------------------------------------------------------------
   // Resize — canvas client size drives the drawing buffer / camera aspect.
   // -------------------------------------------------------------------------
   function resize() {
     if (disposed) return;
-    const width = Math.max(1, Math.round(canvas.clientWidth || canvas.width || 1));
-    const height = Math.max(1, Math.round(canvas.clientHeight || canvas.height || 1));
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    const { width, height } = viewportSize();
+    // Same per-tier cap the game uses (src/render/look.js), not a dev-only guess.
+    const pixelRatio = basePixelRatio(stageQuality);
     if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    // Post-processing targets are sized in CSS pixels (the composer applies the
+    // renderer's pixel ratio itself).
+    look?.setSize(width, height);
     // The RAF loop owns repainting while active; a hidden / inactive canvas
     // still needs one frame after a resize or it shows a stale (cleared) buffer.
     if (!active) renderOnce();
@@ -448,10 +580,17 @@ export function createMapStage({
     applyCameraRotation();
   }
 
-  function renderOnce() {
+  function renderOnce(dt = 1 / 60) {
     if (disposed) return;
+    // Whole-frame stats: the composer issues several render calls per frame.
+    renderer.info.reset();
     try {
-      renderer.render(scene, camera);
+      if (look) {
+        applyOverviewBloomAssist();
+        look.render(dt);
+      } else {
+        renderer.render(scene, camera);
+      }
     } catch (error) {
       if (!renderFailed) {
         renderFailed = true;
@@ -477,7 +616,11 @@ export function createMapStage({
 
     if (world) {
       try {
-        world.update(dt, elapsed);
+        // Pass the free-fly camera: the P1 grass field and the P2 tree LOD manager
+        // re-bucket their instances from it every frame (`world.update(dt, time, camera)`).
+        // Without it the island jungle trees stay at instance count 0 (invisible) in the
+        // viewer / map editor, which also made them unpickable in the v2 editor.
+        world.update(dt, elapsed, camera);
       } catch (error) {
         if (!worldUpdateFailed) {
           worldUpdateFailed = true;
@@ -487,7 +630,7 @@ export function createMapStage({
       }
     }
 
-    renderOnce();
+    renderOnce(dt);
 
     if (dt > 0) {
       const instant = 1 / dt;
@@ -534,6 +677,8 @@ export function createMapStage({
     style = null;
 
     // Tear the previous map down before the next build touches the scene.
+    // The post stack references the old scene objects (sun, sky RT) — drop it first.
+    disposeLook();
     if (world) {
       try {
         world.dispose();
@@ -584,6 +729,10 @@ export function createMapStage({
     mapId = typeof nextWorld.mapId === 'string' ? nextWorld.mapId : wanted;
     mapName = typeof nextWorld.mapName === 'string' ? nextWorld.mapName : mapId;
     style = typeof nextWorld.style === 'string' ? nextWorld.style : 'outpost';
+    // Same post-build polish the shipping game applies, then the post stack (its
+    // sun-shaft pass resolves the scene's sun, which now exists).
+    polishSceneForGameLook(scene);
+    syncLook();
     ready = true;
     loading = false;
     if (!keepCamera) resetCamera();
@@ -651,14 +800,17 @@ export function createMapStage({
   }
 
   /**
-   * Optional live quality switch (shadows only, like world.setQuality); the
-   * App derives quality from the URL, so this is only used if that ever changes.
+   * Live quality switch: same shadow budget, colour pipeline, pixel-ratio cap and
+   * post-processing tier the game applies (`applyQuality` in src/main.js).
    * @param {string} value quality id
    */
   function setQuality(value) {
     if (!QUALITY_IDS.includes(value)) return stageQuality;
     stageQuality = value;
-    renderer.shadowMap.enabled = value !== 'lowest';
+    configureRendererLook(renderer, { quality: value });
+    look?.setQuality(value);
+    // setQuality rebuilds the composer: re-measure the new tier's bloom strength.
+    bloomBaseStrength = null;
     if (world && typeof world.setQuality === 'function') {
       try {
         world.setQuality(value);
@@ -666,7 +818,25 @@ export function createMapStage({
         console.warn('[map-stage] world.setQuality failed', error);
       }
     }
+    // The tier owns the pixel-ratio cap, so the drawing buffer size changes too.
+    resize();
     return stageQuality;
+  }
+
+  /**
+   * Switch how the scene is imaged.
+   *   'game' — the shipping post stack (bloom / sun shafts / SSAO / grade / ACES)
+   *   'raw'  — plain renderer.render(), for debugging geometry and the pipeline
+   * @param {'game'|'raw'} mode
+   * @returns {'game'|'raw'} the applied mode
+   */
+  function setLookMode(mode) {
+    const next = mode === 'raw' ? 'raw' : 'game';
+    if (next === lookMode) return lookMode;
+    lookMode = next;
+    syncLook();
+    if (!active) renderOnce();
+    return lookMode;
   }
 
   // -------------------------------------------------------------------------
@@ -691,6 +861,14 @@ export function createMapStage({
       // Extras for probes / debugging (the HUD only uses the fields above).
       active,
       loading,
+      /** 'game' = shipping post stack, 'raw' = ungraded direct render. */
+      look: lookMode,
+      /** True while the game-look post stack is actually alive. */
+      postfx: !!look,
+      /** Live bloom strength (shipping value at eye level, damped over the overview). */
+      bloom: look?.bloom ? round(look.bloom.strength, 3) : null,
+      /** Live display chain (exposure / tone mapping / shadows / pixel ratio). */
+      lookInfo: describeLook(renderer),
     };
   }
 
@@ -716,6 +894,8 @@ export function createMapStage({
     window.removeEventListener('resize', resize);
     if (resizeObserver) resizeObserver.disconnect();
 
+    // Post stack first: it references scene objects the world teardown removes.
+    disposeLook();
     if (world) {
       try {
         world.dispose();
@@ -770,6 +950,9 @@ export function createMapStage({
     resize,
     setSpeed,
     setQuality,
+    /** 'game' (shipping post stack) | 'raw' (ungraded direct render). */
+    setLookMode,
+    getLookMode: () => lookMode,
     resetCamera,
     dispose,
     debug: {
@@ -784,6 +967,14 @@ export function createMapStage({
       },
       get world() {
         return world;
+      },
+      /** Live PostFX instance (null in RAW mode) — QA probes read the pass list. */
+      get look() {
+        return look;
+      },
+      /** The display chain the stage is currently rendering with. */
+      get lookInfo() {
+        return describeLook(renderer);
       },
     },
   };

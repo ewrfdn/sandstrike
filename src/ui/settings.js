@@ -3,9 +3,15 @@
  *
  * Split out of the old monolithic `src/ui.js`. This module is presentation only:
  * the UI core owns the settings store, persistence, setters and the delegated
- * click/input listener (`[data-action]`, `input[data-set]`, `[data-quality-value]`,
- * …). Here we render the overlay markup, keep every copy in sync with `ui.settings`
- * and manage open/close + focus restore.
+ * click/input listener for actions, choices and range inputs. Here we render
+ * the overlay, keep every copy in sync with `ui.settings` and manage open/close +
+ * focus restore.
+ *
+ * The settings surface deliberately separates:
+ *   - RENDER RESOLUTION (50-200%, independent of quality),
+ *   - RENDER QUALITY (effect budgets only),
+ *   - ANTI-ALIASING (one rendering mode),
+ *   - EFFECTS (one switch per visual effect, all persisted).
  *
  * Module map: see `.scratch/ui-refactor-contract.md` § settings.js
  *   markup: `.settings > .settings-scrim + .settings-card > head/body/foot`
@@ -19,13 +25,48 @@ import {
   q,
   qa,
 } from './shared.js';
+import { ANTIALIASING_OPTIONS, RESOLUTION_OPTIONS } from '../config/video.js';
+import { FRAME_RATE_LIMIT_OPTIONS } from '../core/index.js';
 
 /**
- * Markup for one SYSTEM CONFIG overlay. `scope` ('menu' | 'pause') only
- * disambiguates the duplicated input ids (`sens-menu` / `sens-pause`, …); the
- * `SettingsPanel` keeps both instances synchronized.
+ * Every visual effect gets its own switch. `key` is the persisted settings key
+ * (see `EFFECT_KEYS` in src/config/video.js); `action` is the delegated
+ * `[data-action]` used by the UI core.
  */
+const EFFECT_UI = Object.freeze([
+  { key: 'shadows', action: 'shadows', en: 'SHADOWS', cn: '阴影', title: '动态阴影：关闭后不再渲染阴影贴图 // Dynamic shadow maps' },
+  { key: 'bloom', en: 'BLOOM', cn: '泛光', title: '高光泛光 // HDR bloom' },
+  { key: 'rays', en: 'SUN SHAFTS', cn: '太阳光柱', title: '体积太阳光柱 // Volumetric god rays' },
+  { key: 'ao', en: 'AO', cn: '环境光遮蔽', title: '屏幕空间环境光遮蔽 // Screen-space ambient occlusion' },
+  { key: 'ssr', en: 'REFLECTIONS', cn: '反射', title: '屏幕空间反射 // Screen-space reflections' },
+  { key: 'ssgi', en: 'GLOBAL GI', cn: '全局光照', title: '屏幕空间全局光照 // Screen-space global illumination' },
+  { key: 'grainOn', action: 'grainOn', en: 'FILM GRAIN', cn: '胶片颗粒', title: '胶片颗粒开关；强度由下方滑杆控制 // Film grain (amount below)' },
+  { key: 'vignette', en: 'VIGNETTE', cn: '暗角', title: '镜头暗角 // Lens vignette' },
+  { key: 'aberration', en: 'CHROMATIC AB', cn: '色差', title: '镜头色差 // Chromatic aberration' },
+]);
+
+/** Markup for one SYSTEM CONFIG overlay. */
 export function settingsMarkup(scope) {
+  const resolutionButtons = RESOLUTION_OPTIONS.map((option) => (
+    `<button type="button" data-resolution-value="${option.value}" title="${option.title}">${option.label}</button>`
+  )).join('');
+  const frameRateLimitButtons = FRAME_RATE_LIMIT_OPTIONS.map((limit) => (
+    `<button type="button" data-frame-rate-limit-value="${limit}" aria-label="${limit ? `${limit} FPS` : '不限帧率 / Unlimited frame rate'}">${limit || '不限'}</button>`
+  )).join('');
+  const antialiasingOptions = ANTIALIASING_OPTIONS.map((option) => (
+    `<option value="${option.value}" title="${option.title}">${option.label}</option>`
+  )).join('');
+  const effectButtons = EFFECT_UI.map((effect) => {
+    const action = effect.action || effect.key;
+    return `
+    <button type="button" class="set-effect is-on" data-action="${action}" data-effect="${effect.key}" aria-pressed="true" title="${effect.title}">
+      <span class="toggle-dot"></span>
+      <span class="set-effect-copy"><b>${effect.en}</b><em>${effect.cn}</em></span>
+      <span class="set-effect-state" data-effect-state>ON</span>
+      ${effect.key === 'ao' ? '<span class="sr-only" data-ao-label aria-hidden="true">ENABLED</span>' : ''}
+    </button>`;
+  }).join('');
+
   return `
     <div class="settings" data-settings data-settings-scope="${scope}" aria-hidden="true">
       <div class="settings-scrim" data-action="settings-close"></div>
@@ -51,13 +92,45 @@ export function settingsMarkup(scope) {
               </div>
             </div>
             <div class="set-row">
+              <span class="set-label">RENDER RESOLUTION <em>渲染分辨率</em><span class="set-value" data-value="resolution">100%</span></span>
+              <div class="set-quality set-quality--resolution" data-resolution role="group" aria-label="Render resolution">
+                ${resolutionButtons}
+              </div>
+            </div>
+            <div class="set-row">
+              <span class="set-label">FRAME RATE LIMIT <em>帧率上限</em><span class="set-value" data-value="frameRateLimit">UNLIMITED</span></span>
+              <div class="set-quality" style="grid-template-columns: repeat(4, minmax(0, 1fr))" role="group" aria-label="帧率上限 / Frame rate limit">
+                ${frameRateLimitButtons}
+              </div>
+            </div>
+            <div class="set-row">
               <span class="set-label">RENDER QUALITY <em>画质</em></span>
               <div class="set-quality" data-quality role="group" aria-label="Render quality">
-                <button type="button" data-quality-value="lowest" title="最低画质：0.55× 渲染比例，关闭阴影与泛光 // Lowest">LOWEST</button>
-                <button type="button" data-quality-value="low" title="低画质：0.75× 渲染比例 // Low">LOW</button>
-                <button type="button" data-quality-value="medium" title="中等画质：1.0× 渲染比例 // Medium">MED</button>
-                <button type="button" data-quality-value="high" title="高画质：1.65× 渲染比例，软阴影与泛光 // High">HIGH</button>
-                <button type="button" data-quality-value="ultra" title="极高画质：2.0× 渲染比例，最高特效 // Ultra">ULTRA</button>
+                <button type="button" data-quality-value="lowest" title="最低特效预算：低采样阴影、低成本 AO/泛光 // Lowest effect budget">LOWEST</button>
+                <button type="button" data-quality-value="low" title="低特效预算 // Low effect budget">LOW</button>
+                <button type="button" data-quality-value="medium" title="中等特效预算 // Medium effect budget">MED</button>
+                <button type="button" data-quality-value="high" title="高特效预算：更多 AO 采样与更高阴影贴图 // High effect budget">HIGH</button>
+                <button type="button" data-quality-value="ultra" title="最高特效预算 // Ultra effect budget">ULTRA</button>
+              </div>
+              <p class="set-hint">QUALITY = EFFECT BUDGET · RESOLUTION STAYS PUT <em>画质只改特效预算，分辨率不变</em></p>
+            </div>
+            <div class="set-row">
+              <label class="set-label" for="antialiasing-${scope}">ANTI-ALIASING <em>抗锯齿</em></label>
+              <select class="set-select" id="antialiasing-${scope}" data-antialiasing>
+                ${antialiasingOptions}
+              </select>
+            </div>
+            <div class="set-row">
+              <span class="set-label">EFFECTS <em>特效开关</em><span class="set-value" data-value="effect-count">${EFFECT_UI.length}/${EFFECT_UI.length}</span></span>
+              <div class="set-effects" data-effects role="group" aria-label="Visual effects">
+                ${effectButtons}
+              </div>
+            </div>
+            <div class="set-row set-row--grain">
+              <label class="set-label" for="grain-${scope}">FILM GRAIN LEVEL <em>颗粒强度</em></label>
+              <div class="set-control">
+                <input id="grain-${scope}" type="range" min="0" max="200" step="1" value="100" data-set="grain" aria-label="Film grain intensity" title="胶片颗粒强度：100% 为当前画质档默认，200% 加倍 // 0-200% of the active quality tier's default film grain" />
+                <span class="set-value" data-value="grain">100</span>
               </div>
             </div>
             <div class="set-row set-row--pad">
@@ -121,7 +194,12 @@ export class SettingsPanel {
     this.refs = {
       setInputs: qa(shell, '[data-set]'),
       setValues: qa(shell, '[data-value]'),
+      antialiasingSelects: qa(shell, '[data-antialiasing]'),
       qualityButtons: qa(shell, '[data-quality-value]'),
+      resolutionButtons: qa(shell, '[data-resolution-value]'),
+      frameRateLimitButtons: qa(shell, '[data-frame-rate-limit-value]'),
+      effectToggles: qa(shell, '[data-effect]'),
+      grainInputs: qa(shell, 'input[data-set="grain"]'),
       muteLabels: qa(shell, '[data-mute-label]'),
       muteToggles: qa(shell, '[data-action="mute"]'),
       fpsLabels: qa(shell, '[data-fps-label]'),
@@ -200,20 +278,59 @@ export class SettingsPanel {
   syncInputs() {
     if (this.disposed || !this.ui) return;
     const { settings } = this.ui;
+    for (const select of this.refs.antialiasingSelects) select.value = settings.antialiasing;
     for (const input of this.refs.setInputs) {
       const key = input.dataset.set;
       if (key === 'sensitivity') input.value = String(settings.sensitivity);
       else if (key === 'volume') input.value = String(Math.round(settings.volume * 100));
+      else if (key === 'grain') input.value = String(Math.round(settings.grain * 100));
     }
     for (const label of this.refs.setValues) {
       const key = label.dataset.value;
       if (key === 'sensitivity') label.textContent = settings.sensitivity.toFixed(2);
       else if (key === 'volume') label.textContent = String(Math.round(settings.volume * 100));
+      else if (key === 'grain') label.textContent = String(Math.round(settings.grain * 100));
     }
+    for (const input of this.refs.grainInputs) input.disabled = settings.grainOn === false;
     for (const button of this.refs.qualityButtons) {
       const active = button.dataset.qualityValue === settings.quality;
       button.classList.toggle('is-on', active);
       button.setAttribute('aria-pressed', String(active));
+    }
+    for (const button of this.refs.resolutionButtons) {
+      const active = Math.abs(Number(button.dataset.resolutionValue) - settings.resolution) < 1e-6;
+      button.classList.toggle('is-on', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    for (const button of this.refs.frameRateLimitButtons) {
+      const active = Number(button.dataset.frameRateLimitValue) === settings.frameRateLimit;
+      button.classList.toggle('is-on', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    const effectStates = new Map();
+    for (const toggle of this.refs.effectToggles) {
+      const key = toggle.dataset.effect;
+      const enabled = settings[key] !== false;
+      effectStates.set(key, enabled);
+      toggle.classList.toggle('is-on', enabled);
+      toggle.classList.toggle('is-off', !enabled);
+      toggle.setAttribute('aria-pressed', String(enabled));
+      toggle.setAttribute('aria-label', `${toggle.querySelector('b')?.textContent || key} ${enabled ? 'enabled' : 'disabled'}`);
+      const state = toggle.querySelector('[data-effect-state]');
+      if (state) state.textContent = enabled ? 'ON' : 'OFF';
+      const legacy = toggle.querySelector('[data-ao-label]');
+      if (legacy) legacy.textContent = enabled ? 'ENABLED' : 'DISABLED';
+    }
+    for (const label of this.refs.setValues) {
+      const key = label.dataset.value;
+      if (key === 'resolution') {
+        const option = RESOLUTION_OPTIONS.find((item) => Math.abs(item.value - settings.resolution) < 1e-6);
+        label.textContent = option ? option.label : `${Math.round(settings.resolution * 100)}%`;
+      } else if (key === 'frameRateLimit') {
+        label.textContent = settings.frameRateLimit ? `${settings.frameRateLimit} FPS` : 'UNLIMITED';
+      } else if (key === 'effect-count') {
+        label.textContent = `${Array.from(effectStates.values()).filter(Boolean).length}/${effectStates.size}`;
+      }
     }
     for (const label of this.refs.muteLabels) label.textContent = settings.muted ? 'MUTED' : 'ENABLED';
     for (const toggle of this.refs.muteToggles) {

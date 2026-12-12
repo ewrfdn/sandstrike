@@ -39,7 +39,14 @@
 1. 先按现有逻辑对 placement/authored Group 做网格 raycast；有命中 → 原样返回。
 2. 无命中时，对每个候选 Group 计算 `Box3`，用 `raycaster.ray.intersectBox(box)` 求最近交点，取沿射线最近的候选，
    返回同一个 `{kind,index/id,point}`。这样稀疏模型（长棚、平台、旗帜、树冠）在包围盒范围内也能点选并拖动。
-3. 空白处（不含任何候选包围盒）仍保持原行为（取消选择/相机看向）。
+3. 候选 Group 的 `Box3` 为**空**（构建器在该画质档没产出几何，或对象的实例由没人驱动的逐帧管理器生成）时，
+   不再跳过，而是在组锚点上方 0.9 m 处生成 1.6 m 的**交互盒**参与同一求交：这样"没有碰撞体积"不会退化成
+   "永远选不中"，至少能选中/检查/删除/重置该对象。选中框（`BoxHelper`）也用同一个显式盒绘制（three 的
+   `BoxHelper.setFromObject()` 在空盒上会提前返回并留下上一个选中的旧框）。
+4. 空白处（不含任何候选包围盒）仍保持原行为（取消选择/相机看向）。
+5. **构建器契约**：`authored-layer.js` 的隔离 ctx 带 `isolated: true` + `isolatedIndex`。依赖逐帧 `world.update()`
+   的构建器（如 `jungle-tree` 的 P2 `JungleTreeLod`）必须在该模式下改为**一次性静态构建**（单实例组不在世界
+   update 循环里，逐帧管理器永远不会被更新 → 空组），并用 `isolatedIndex` 保持与地图一致的 `index % variants`。
 
 ## 3. 快捷键 Ctrl+D
 
@@ -69,3 +76,21 @@
 - 浏览器数据验证：真实源码写入 `y: 2.5` 的 edits → 地图查看器 `data.lifted` 有该实例、`world.liftedCount >= 1`、场景中对应 Group 的 y≈2.5，而 `collisionBoxes` 仍在该对象原 XZ（碰撞不悬空）；截图；逐字节还原。
 - 拾取兜底：对 `hero.aLongShade`（稀疏、无独立碰撞）用鼠标在其包围盒范围内拖动可移动。
 - 性能：仅 lift 的对象使用独立 Group；未抬升对象保持批处理；默认（空 edits）零差异。
+
+## 6. UI 增量：ORIGINAL OBJECTS 列表只显示「合并后仍存在」的对象（2026-11-17）
+
+产品反馈："侧边栏只显示 merge 的 object" —— 左侧 ORIGINAL OBJECTS 列表要镜像**当前地图实际展示的**
+对象，而不是把覆盖层历史上删掉的对象也一直混列在列表里。
+
+- 列表主体只渲染 **EDITED / EXTRA**（仍在地图中、只是被覆盖层改过 / 复制出来的原有对象）；
+  REMOVED（已从地图移除）不再混在列表里。
+- 存在被移除对象时，列表下方出现一个默认收起的 **REMOVED 文件夹**按钮：
+  `▸ 已移除对象 N（展开 / 可恢复）`；展开后列出这些对象（行样式沿用 `is-removed`），
+  仍可逐个点 `×` 丢弃该条移除、恢复原对象。计数条不变（TOTAL / EDITED / REMOVED / EXTRAS 全部保留）。
+- 选择 / 检查器 / 快捷键行为不变：选中被移除对象仍会在右栏显示 REMOVED 面板（用于恢复 / 查看原位置）。
+- 选择器（自动化用）：`editor-authored-list`（主体列表）、`editor-authored-empty`（无已改对象时）、
+  `editor-authored-removed-toggle`（REMOVED 文件夹按钮）、`editor-authored-removed-list`（展开后的列表）；
+  行仍是 `[data-authored-id]` + `[data-authored-status]`。
+
+验收：island-01 编辑器（真实 edits.json：51 EDITED / 17 REMOVED）主体列表 51 行且全部 EDITED、
+列表内 REMOVED 行 0 条；点开文件夹后出现 17 行且全部 REMOVED；0 console error。

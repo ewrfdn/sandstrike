@@ -4,20 +4,20 @@
     "segments": 40,
     "uvTile": 2.7,
     "color": {
-      "base": 0.82,
-      "spread": 0.32,
-      "min": 0.55,
-      "max": 1.08,
+      "base": 0.95,
+      "spread": 0.2,
+      "min": 0.74,
+      "max": 1.1,
       "warmth": {
         "gBase": 0.98,
         "gAmp": 0.03,
         "gFreq": 0.9,
-        "b": 0.95
+        "b": 0.97
       }
     }
   },
   "paving": {
-    "color": [0.8, 0.72, 0.6],
+    "color": [0.92, 0.84, 0.74],
     "worldScale": 3.2,
     "patches": [
       [0, 9.8, 11.5, 10.5, 0.02],

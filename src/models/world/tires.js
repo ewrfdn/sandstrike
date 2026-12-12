@@ -1,207 +1,134 @@
 import * as THREE from 'three';
-import {
-  TAU,
-  makeInstanced,
-  mergeGeometries,
-  transformed,
-  boxGeometryWorldUV,
-} from '../core.js';
-import { makeRNG } from '../../utils.js';
-import { isPreview, plateGeo, cylGeo, boltGeo, latheGeo, torusGeo } from './detail.js';
+import { TAU, makeInstanced, mergeGeometries } from '../core.js';
+import { cylGeo, isPreview, latheGeo } from './detail.js';
 
 export const meta = { id: 'tires', kind: 'world', group: 'clutter', label: '轮胎堆 · TIRE STACK' };
 
-/** Preview builder (stage/WebUI): applies the stage layout, then builds the model. */
 export function build(ctx) {
   buildTireFamily(ctx, true);
 }
 
-/** Map assembly builder: builds every instance from ctx.data.layout. */
 export function buildWorld(ctx) {
   buildTireFamily(ctx, false);
 }
 
-// ---------------------------------------------------------------------------
-// Tyre dimensions (the layout / collider depends on them):
-//   ring R = 0.40, tube half-height r = 0.15 => 1.10 m outer diameter, 0.30 m
-//   tall; the stack steps 0.30 m so the tyres touch.
-// ---------------------------------------------------------------------------
-const TIRE_R = 0.4;
-const TIRE_TUBE = 0.15;
-const IDENTITY = new THREE.Matrix4();
+// Radius and axle offset in metres. V follows the same profile as tire-rubber.js.
+// The outer diameter and stacking pitch preserve the authored map proportions.
+const CASING_HALF = [
+  [0.229, -0.086, 0.01],
+  [0.230, -0.112, 0.04],
+  [0.252, -0.127, 0.066],
+  [0.302, -0.142, 0.102],
+  [0.367, -0.151, 0.156],
+  [0.422, -0.153, 0.201],
+  [0.475, -0.141, 0.25],
+  [0.512, -0.122, 0.29],
+  [0.539, -0.086, 0.342],
+  [0.547, -0.046, 0.395],
+  [0.550, 0, 0.46],
+];
 
-/** Add a transformed temporary geometry to a build list and dispose the source. */
-function pushGeo(list, geo, matrix) {
-  list.push(transformed(geo, matrix || IDENTITY));
-  geo.dispose();
+const CASING_PROFILE = [
+  ...CASING_HALF,
+  ...CASING_HALF.slice(0, -1).reverse().map(([r, z, v]) => [r, -z, 0.92 - v]),
+  // Two beads frame the open wheel hole. The liner recesses into the casing.
+  [0.294, 0.110, 0.93],
+  [0.418, 0.076, 0.95],
+  [0.479, 0, 0.965],
+  [0.418, -0.076, 0.98],
+  [0.294, -0.110, 0.997],
+  [0.229, -0.086, 1.01],
+];
+
+function casingGeometry(detailed) {
+  const profile = detailed ? CASING_PROFILE
+    : CASING_PROFILE.filter((_, i) => i % 2 === 0 || i === CASING_PROFILE.length - 1);
+  const points = profile.map(([r, z]) => new THREE.Vector2(r, z));
+  const geometry = new THREE.LatheGeometry(points, detailed ? 64 : 22);
+  const uv = geometry.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setY(i, profile[i % profile.length][2]);
+  // Lathe revolves around Y. The assembled wheel lies in XY with the axle on Z.
+  return geometry.rotateX(Math.PI / 2);
 }
 
-/** Merge a build list into one geometry and release the parts. */
-function mergeList(list) {
-  const merged = mergeGeometries(list);
-  for (const g of list) g.dispose();
-  return merged;
+function turnedSteel(profile, segments) {
+  return latheGeo(profile, { segments, tile: 0.85 }).rotateX(Math.PI / 2);
 }
 
-/** Local axes of the tyre at angle `a`: tangential, axial, radial. */
-function tyreAxes(a) {
-  return {
-    tang: new THREE.Vector3(-Math.sin(a), Math.cos(a), 0),
-    axial: new THREE.Vector3(0, 0, 1),
-    rad: new THREE.Vector3(Math.cos(a), Math.sin(a), 0),
-  };
+/** The pressed dish has actual openings for air and the axle. */
+function wheelDish(detailed) {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, 0.216, 0, TAU, false);
+  const axle = new THREE.Path();
+  axle.absarc(0, 0, 0.047, 0, TAU, true);
+  shape.holes.push(axle);
+  for (let i = 0; i < 6; i++) {
+    const a = i * TAU / 6;
+    const vent = new THREE.Path();
+    vent.absellipse(Math.cos(a) * 0.151, Math.sin(a) * 0.151, 0.020, 0.036, 0, TAU, true, a);
+    shape.holes.push(vent);
+  }
+
+  return new THREE.ExtrudeGeometry(shape, {
+    depth: 0.017,
+    bevelEnabled: detailed,
+    bevelSize: 0.0025,
+    bevelThickness: 0.0025,
+    bevelSegments: 1,
+    curveSegments: detailed ? 8 : 3,
+  }).translate(0, 0, -0.081);
 }
 
-/**
- * Tyre casing cross-section, revolved around the axle: a flat tread crown,
- * rounded shoulders and bulging sidewalls. Points are (radius, axle offset) and
- * the lathe is rotated onto Z so it matches the instanced tyre frame.
- */
-function casingGeo() {
-  const profile = [
-    [0.232, -0.08], [0.285, -0.118], [0.335, -0.14], [0.395, -0.1495],
-    [0.445, -0.146], [0.478, -0.138], [0.505, -0.124], [0.523, -0.106],
-    [0.534, -0.082], [0.538, -0.045], [0.54, 0],
-    [0.538, 0.045], [0.534, 0.082], [0.523, 0.106], [0.505, 0.124],
-    [0.478, 0.138], [0.445, 0.146], [0.395, 0.1495], [0.335, 0.14],
-    [0.285, 0.118], [0.232, 0.08],
+function rimGeometry(detailed) {
+  const segments = detailed ? 40 : 18;
+  const parts = [
+    // Barrel and rolled flange lips. The steel seats inside the rubber bead.
+    turnedSteel([
+      [0.213, -0.119], [0.234, -0.119], [0.239, -0.112], [0.232, -0.101],
+      [0.224, -0.077], [0.224, 0.077], [0.232, 0.101], [0.239, 0.112],
+      [0.234, 0.119], [0.213, 0.118], [0.213, -0.119],
+    ], segments),
+    wheelDish(detailed),
   ];
-  const casing = latheGeo(profile, { segments: 24, tile: 1.0 });
-  casing.rotateX(Math.PI / 2); // lathe Y axis -> tyre Z axis
-  return casing;
-}
-
-/** One angled tread block sitting proud of the casing. */
-function treadBlock(rubber, a, z, len, wid, rIn, rOut, skew = 0.22, bevel = 0.0025) {
-  const { tang, axial, rad } = tyreAxes(a);
-  // diagonal lugs: rotate the block face towards the axle a little
-  const xAxis = tang.clone().multiplyScalar(Math.cos(skew)).addScaledVector(axial, Math.sin(skew));
-  const yAxis = new THREE.Vector3().crossVectors(rad, xAxis).normalize();
-  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
-  const thick = rOut - rIn;
-  const m = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
-  m.setPosition(rad.x * (rIn + thick / 2), rad.y * (rIn + thick / 2), z);
-  pushGeo(rubber, plateGeo(len, wid, thick, { bevel, tile: 0.8 }), m);
-}
-
-/** A shoulder block: surface normal points outwards and towards the sidewall. */
-function shoulderBlock(rubber, a, side, len, wid, thick) {
-  const { tang, axial, rad } = tyreAxes(a);
-  const n = rad.clone().multiplyScalar(0.72).addScaledVector(axial, 0.70 * side).normalize();
-  const yAxis = new THREE.Vector3().crossVectors(n, tang).normalize();
-  const zAxis = new THREE.Vector3().crossVectors(tang, yAxis).normalize();
-  const m = new THREE.Matrix4().makeBasis(tang, yAxis, zAxis);
-  m.setPosition(
-    rad.x * 0.5 + axial.x * side * 0.124,
-    rad.y * 0.5 + axial.y * side * 0.124,
-    axial.z * side * 0.124
-  );
-  pushGeo(rubber, plateGeo(len, wid, thick, { bevel: 0.005, tile: 0.8 }), m);
-}
-
-/** Detailed (model-stage) tyre: casing, tread blocks, sidewall ribs + steel rim. */
-function tireGeoDetailed(rng) {
-  const rubber = [];
-  const metal = [];
-
-  pushGeo(rubber, casingGeo(), null);
-
-  // ---- tread: two staggered diagonal lug rows split by a centre groove ------
-  const ROWS = 17;
-  for (let i = 0; i < ROWS; i++) {
-    const a = (i / ROWS) * TAU;
-    treadBlock(rubber, a, 0.073, 0.112, 0.104, 0.528, 0.554, 0.24);
-    treadBlock(rubber, a + Math.PI / ROWS, -0.073, 0.112, 0.104, 0.528, 0.554, -0.24);
-  }
-  // shoulder lugs wrap over the edge and break the barrel silhouette
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < 14; i++) {
-      shoulderBlock(rubber, (i / 14) * TAU + (side > 0 ? Math.PI / 28 : 0), side, 0.084, 0.046, 0.016);
+  if (detailed) {
+    parts.push(turnedSteel([
+      [0.046, -0.083], [0.046, -0.102], [0.050, -0.108],
+      [0.059, -0.105], [0.061, -0.082], [0.046, -0.083],
+    ], segments));
+    for (let i = 0; i < 5; i++) {
+      const a = 0.17 + i * TAU / 5;
+      parts.push(cylGeo(0.011, 0.013, 0.021, { radial: 6, tile: 0.54 })
+        .rotateX(-Math.PI / 2)
+        .translate(Math.cos(a) * 0.089, Math.sin(a) * 0.089, -0.092));
     }
   }
-
-  // ---- sidewall: bead lip, embossed rings, moulded lettering ----------------
-  for (const z of [-0.142, 0.142]) {
-    pushGeo(rubber, torusGeo(0.4, 0.012, { radialSeg: 5, tubularSeg: 28 }), new THREE.Matrix4().makeTranslation(0, 0, z));
-    pushGeo(rubber, torusGeo(0.315, 0.01, { radialSeg: 5, tubularSeg: 24 }), new THREE.Matrix4().makeTranslation(0, 0, z * 0.97));
-    pushGeo(rubber, torusGeo(0.455, 0.009, { radialSeg: 5, tubularSeg: 24 }), new THREE.Matrix4().makeTranslation(0, 0, z * 0.93));
-  }
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * TAU + 0.26;
-    const { tang, rad } = tyreAxes(a);
-    const m = new THREE.Matrix4().makeBasis(tang, rad, new THREE.Vector3(0, 0, 1));
-    m.setPosition(rad.x * 0.355, rad.y * 0.355, -0.143);
-    pushGeo(rubber, plateGeo(0.055 + rng() * 0.03, 0.026, 0.008, { bevel: 0.003, tile: 0.6 }), m);
-  }
-
-  // ---- steel rim / hub on the -Z face (points up in the stack) --------------
-  const barrel = cylGeo(0.238, 0.245, 0.2, { radial: 18, tile: 1.0 });
-  barrel.rotateX(Math.PI / 2);
-  pushGeo(metal, barrel, null);
-  const face = cylGeo(0.232, 0.232, 0.028, { radial: 18, tile: 1.0 });
-  face.rotateX(Math.PI / 2);
-  face.translate(0, 0, -0.108);
-  pushGeo(metal, face, null);
-  const hub = cylGeo(0.082, 0.105, 0.06, { radial: 12, tile: 0.8 });
-  hub.rotateX(Math.PI / 2);
-  hub.translate(0, 0, -0.118);
-  pushGeo(metal, hub, null);
-
-  const lug = boltGeo(0.018, 0.015, { tile: 0.5 });
-  lug.rotateX(Math.PI / 2);
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * TAU + 0.3;
-    pushGeo(metal, lug.clone(), new THREE.Matrix4().makeTranslation(Math.cos(a) * 0.158, Math.sin(a) * 0.158, -0.126));
-  }
-  lug.dispose();
-
-  return { rubber: mergeList(rubber), metal: mergeList(metal) };
+  // Lathe parts and the extruded vent faces need the same index format to merge.
+  const nonIndexed = parts.map((part) => part.index ? part.toNonIndexed() : part);
+  const rim = mergeGeometries(nonIndexed);
+  for (const part of new Set([...parts, ...nonIndexed])) part.dispose();
+  return rim;
 }
 
-/**
- * Cheap in-game tyre: the original 8x16 torus plus a ring of box tread lugs and
- * a rim stub, kept under 520 triangles per tyre (the map shows 12 of them).
- */
-function tireGeoCheap() {
-  const rubber = [];
-  const metal = [];
-
-  pushGeo(rubber, new THREE.TorusGeometry(TIRE_R, TIRE_TUBE, 8, 16), null);
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * TAU;
-    const side = i % 2 ? 1 : -1;
-    const { tang, axial, rad } = tyreAxes(a);
-    const m = new THREE.Matrix4().makeBasis(tang, axial, rad);
-    m.setPosition(rad.x * 0.548, rad.y * 0.548, side * 0.072);
-    pushGeo(rubber, boxGeometryWorldUV(0.13, 0.13, 0.024, 0.8), m);
-  }
-
-  const rim = cylGeo(0.235, 0.24, 0.18, { radial: 10, tile: 1.0 });
-  rim.rotateX(Math.PI / 2);
-  pushGeo(metal, rim, null);
-
-  return { rubber: mergeList(rubber), metal: mergeList(metal) };
-}
-
-/**
- * Tire stack family.
- * Split out of world.js buildInstancedProps. `preview` is true only for the isolated
- * model-stage build, which uses the stage sample items instead of the map layout.
- */
 function buildTireFamily(ctx, preview) {
-  const L = ctx.data.layout;
-  const M = ctx.materials;
-  const { rubber, metal } = isPreview(ctx) ? tireGeoDetailed(makeRNG(47)) : tireGeoCheap();
   const tireItems = [];
-  if (preview) {
-    for (let i = 0; i < 4; i++) {
-      tireItems.push({ x: 0, y: 0.16 + i * 0.3, z: 0, rx: Math.PI / 2, ry: (i % 4) * (Math.PI / 2), s: 1 });
+  const rimItems = [];
+  const stacks = preview ? [[0, 0, 4]] : (ctx.data.layout.tireStacks ?? []);
+  stacks.forEach(([x, z, count], stack) => {
+    for (let i = 0; i < count; i++) {
+      const yaw = (stack * 1.13 + i * 1.94) % TAU;
+      const shift = preview ? 0.025 * (i % 3) : 0;
+      const tire = {
+        x: x + Math.cos(yaw) * shift, y: 0.155 + i * 0.30, z: z + Math.sin(yaw) * shift,
+        rx: Math.PI / 2, ry: yaw, rz: preview && i === count - 1 ? 0.032 : 0, s: 1,
+      };
+      tireItems.push(tire);
+      if (i === count - 1 || (i + stack) % 3 === 1) rimItems.push(tire);
     }
-  } else for (const [x, z, n] of L.tireStacks) {
-    for (let i = 0; i < n; i++) {
-      tireItems.push({ x, y: 0.16 + i * 0.3, z, rx: Math.PI / 2, ry: (i % 4) * (Math.PI / 2), s: 1 });
-    }
-  }
-  makeInstanced(ctx, rubber, M.rubber, tireItems, 'tires', 'metal', { seed: 47 });
-  makeInstanced(ctx, metal, M.rust, tireItems, 'tire-rims', 'metal', { seed: 47 });
+  });
+  if (!tireItems.length) return;
+
+  const detailed = preview || isPreview(ctx);
+  const M = ctx.materials;
+  makeInstanced(ctx, casingGeometry(detailed), M.tireRubber ?? M.rubber, tireItems, 'tires', 'metal', { seed: 47 });
+  makeInstanced(ctx, rimGeometry(detailed), M.tireRim ?? M.metalDark, rimItems, 'tire-rims', 'metal', { seed: 83 });
 }

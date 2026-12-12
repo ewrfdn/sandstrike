@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { ROBOT_TYPES, buildRobotRig } from './index.js';
-import { createUnitGeos, disposeUnitGeos, createRobotBaseMaterials, createRigMaterialSet } from './shared.js';
+import {
+  createUnitGeos,
+  disposeUnitGeos,
+  createRobotBaseMaterials,
+  disposeRobotBaseMaterials,
+  createRigMaterialSet,
+} from './shared.js';
 
 // NOTE: this module imports the registry from ./index.js while index.js
 // re-exports createRobotPreview from here — an intentional ES-module cycle.
@@ -96,8 +102,7 @@ export function createRobotPreview(typeKey) {
       hitGeo.dispose();
       hitMat.dispose();
       rigMats.cloned.forEach((m) => m.dispose());
-      baseMats.body.dispose();
-      baseMats.glow.dispose();
+      disposeRobotBaseMaterials(baseMats);
     },
   };
 }

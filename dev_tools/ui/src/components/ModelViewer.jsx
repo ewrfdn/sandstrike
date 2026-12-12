@@ -18,6 +18,9 @@ import './ModelViewer.css';
 const QUALITY_LABELS = { medium: 'MEDIUM', high: 'HIGH', ultra: 'ULTRA' };
 
 const GROUP_META = {
+  player: '主角 PLAYER',
+  weapon: '武器 WEAPON',
+  robots: '机器人 ROBOTS',
   clutter: '杂物 CLUTTER',
   hero: '主道具 HERO',
   flora: '植被 FLORA',
@@ -27,8 +30,6 @@ const GROUP_META = {
   loot: '掉落物 LOOT',
   architecture: '建筑 ARCHITECTURE',
   cloth: '布料 / 灯具 CLOTH & LIGHT',
-  robots: '机器人 ROBOTS',
-  weapon: '武器 WEAPON',
 };
 const GROUP_ORDER = Object.keys(GROUP_META);
 
@@ -40,7 +41,18 @@ const VIEW_LABELS = {
   top: 'TOP',
 };
 
-const POSE_LABELS = { base: 'BASE', aim: 'AIM', walk: 'WALK', bare: 'BARE', held: 'HELD' };
+const POSE_LABELS = {
+  idle: 'IDLE',
+  base: 'BASE',
+  aim: 'AIM',
+  reload: 'RELOAD ▶',
+  reload_out: 'MAG OUT',
+  reload_in: 'MAG IN',
+  reload_rack: 'RACK',
+  walk: 'WALK',
+  bare: 'BARE',
+  held: 'HELD',
+};
 const poseLabel = (pose) => POSE_LABELS[pose] || String(pose).toUpperCase();
 
 const groupLabel = (group) => GROUP_META[group] || String(group || '').toUpperCase();

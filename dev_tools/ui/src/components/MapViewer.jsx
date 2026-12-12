@@ -25,7 +25,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_MAP_ID } from '../../../../src/world/data/index.js';
-import { createMapStage } from '../stage/map-stage.js';
+import { createMapStage, resolveInitialLookMode } from '../stage/map-stage.js';
 import './MapViewer.css';
 
 /** Must match DEFAULT_SPEED in stage/map-stage.js. */
@@ -66,6 +66,8 @@ function syncUrl(mapId) {
   }
 }
 
+/** `?look=game|raw` — GAME renders through the shipping post stack (default). */
+
 /** One status-bar cell: dim key + ink value(s). */
 function Stat({ label, children, warn = false }) {
   return (
@@ -102,6 +104,8 @@ export default function MapViewer({
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
   const [speed, setSpeed] = useState(SPEED_DEFAULT);
+  // 'game' = the shipping post stack (bloom/sun shafts/SSAO/grade), 'raw' = ungraded.
+  const [lookMode, setLookMode] = useState(resolveInitialLookMode);
 
   // -------------------------------------------------------------------------
   // Map loading (also used by the initial load and the sidebar)
@@ -201,6 +205,11 @@ export default function MapViewer({
   useEffect(() => {
     stageRef.current?.setQuality(quality);
   }, [quality]);
+
+  // LOOK toggle: GAME renders through src/render/look.js exactly like the game.
+  useEffect(() => {
+    stageRef.current?.setLookMode(lookMode);
+  }, [lookMode]);
 
   // External reload request — App bumps `reloadToken` after leaving the map
   // editor so the world is rebuilt and the saved placements show up (spec §6.2).
@@ -352,6 +361,37 @@ export default function MapViewer({
           </button>
         </section>
 
+        <section className="mapv-section">
+          <div className="mapv-section-label">
+            LOOK <span>{lookMode === 'game' ? 'GAME' : 'RAW'}</span>
+          </div>
+          <div className="mapv-look" role="group" aria-label="Render look">
+            <button
+              type="button"
+              className={`mapv-btn mapv-look-btn${lookMode === 'game' ? ' on' : ''}`}
+              aria-pressed={lookMode === 'game'}
+              data-testid="look-game"
+              onClick={() => setLookMode('game')}
+              title="Shipping look — the same renderer + post stack the game runs (src/render/look.js)"
+            >
+              GAME <span className="mapv-look-cn">游戏光影</span>
+            </button>
+            <button
+              type="button"
+              className={`mapv-btn mapv-look-btn${lookMode === 'raw' ? ' on' : ''}`}
+              aria-pressed={lookMode === 'raw'}
+              data-testid="look-raw"
+              onClick={() => setLookMode('raw')}
+              title="Ungraded direct render — no bloom / sun shafts / SSAO / grade (debug only)"
+            >
+              RAW <span className="mapv-look-cn">无后期</span>
+            </button>
+          </div>
+          <div className="mapv-edit-hint">
+            GAME = bloom + 太阳光柱 + SSAO + 电影级调色，与游戏运行时光影一致。
+          </div>
+        </section>
+
         <section className="mapv-section mapv-hints">
           <div className="mapv-section-label">CONTROLS</div>
           <ul>
@@ -434,6 +474,9 @@ export default function MapViewer({
           </Stat>
           <Stat label="FPS" warn={fps !== null && fps < 30}>
             <span>{fps === null ? '—' : fps}</span>
+          </Stat>
+          <Stat label="LOOK">
+            <span>{String(snapshot.look || lookMode).toUpperCase()}</span>
           </Stat>
           <Stat label="DRAW CALLS">
             <span>{fmtInt(snapshot.calls)}</span>

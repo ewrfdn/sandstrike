@@ -8,6 +8,7 @@ import { WORLD_MODELS } from './world/index.js';
 import { ROBOT_MODELS } from './robots/index.js';
 import { WEAPON_MODELS } from './weapons/index.js';
 import { LOOT_MODELS } from './loot/index.js';
+import { PLAYER_MODELS } from './player/index.js';
 
 export const MODEL_CATALOG = [
   ...WORLD_MODELS.map(({ module, stage }) => ({
@@ -24,6 +25,9 @@ export const MODEL_CATALOG = [
   // the same builders the EnemyManager uses for in-world loot. Appended last
   // so the existing world/robot/weapon catalog indices stay stable.
   ...LOOT_MODELS.map((module) => ({ ...module.meta, build: module.build })),
+  // Protagonist character models (src/models/player/): full-body nanosuit
+  // with weapon mounting & multi-stage reload choreography.
+  ...PLAYER_MODELS.map((meta) => ({ ...meta })),
 ];
 
 export function getModelEntry(id) {

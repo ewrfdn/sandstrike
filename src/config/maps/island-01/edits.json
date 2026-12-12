@@ -16,6 +16,76 @@
       "s": 1.11
     },
     {
+      "target": "island.flora.jungleTrees:6",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:7",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:8",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:12",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:36",
+      "x": 353.357,
+      "z": 216.729,
+      "ry": 3.07,
+      "s": 0.97
+    },
+    {
+      "target": "island.flora.jungleTrees:37",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:38",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:39",
+      "x": -48.945,
+      "z": -13.096,
+      "ry": 2.33,
+      "s": 1.09
+    },
+    {
+      "target": "island.flora.jungleTrees:40",
+      "x": -51.426,
+      "z": -8.257,
+      "ry": 0.57,
+      "s": 1.12
+    },
+    {
+      "target": "island.flora.jungleTrees:43",
+      "x": -43.079,
+      "z": -19.681,
+      "ry": 1.92,
+      "s": 1.13
+    },
+    {
+      "target": "island.flora.jungleTrees:44",
+      "x": -46.682,
+      "z": 3.646,
+      "ry": 5.7,
+      "s": 1.09
+    },
+    {
+      "target": "island.flora.jungleTrees:45",
+      "removed": true
+    },
+    {
+      "target": "island.flora.jungleTrees:51",
+      "x": -7.129,
+      "z": -43.546,
+      "ry": 4.3,
+      "s": 1.09
+    },
+    {
       "target": "island.flora.jungleTrees:57",
       "x": -0.662,
       "z": -0.636,
@@ -24,10 +94,7 @@
     },
     {
       "target": "island.flora.jungleTrees:58",
-      "x": 0.729,
-      "z": -3.053,
-      "ry": 3.77,
-      "s": 1.03
+      "removed": true
     },
     {
       "target": "island.flora.jungleTrees:59",
@@ -38,8 +105,8 @@
     },
     {
       "target": "island.flora.coconutPalms:1",
-      "x": -5.923,
-      "z": 53.394,
+      "x": -1.721,
+      "z": 56.33,
       "ry": 1.35,
       "s": 0.94
     },
@@ -51,11 +118,30 @@
       "s": 0.96
     },
     {
+      "target": "island.flora.coconutPalms:4",
+      "x": -14.86,
+      "y": 0.1,
+      "z": -46,
+      "ry": 2.94,
+      "s": 0.98
+    },
+    {
       "target": "island.flora.coconutPalms:6",
       "x": 48.581,
       "z": 20.352,
       "ry": 4.15,
       "s": 1.04
+    },
+    {
+      "target": "island.flora.coconutPalms:8",
+      "x": -24.3,
+      "z": -47.111,
+      "ry": 2.39,
+      "s": 1.03
+    },
+    {
+      "target": "island.flora.coconutPalms:9",
+      "removed": true
     },
     {
       "target": "island.flora.coconutPalms:11",
@@ -70,6 +156,13 @@
       "z": 52.901,
       "ry": 6.07,
       "s": 1.08
+    },
+    {
+      "target": "island.flora.coconutPalms:14",
+      "x": -29.125,
+      "z": -39.198,
+      "ry": 5.59,
+      "s": 0.96
     },
     {
       "target": "island.flora.coconutPalms:15",
@@ -135,6 +228,10 @@
       "s": 1.01
     },
     {
+      "target": "island.flora.bambooClumps:15",
+      "removed": true
+    },
+    {
       "target": "island.village.huts:0",
       "x": -14.272,
       "z": 25.144,
@@ -153,6 +250,13 @@
       "x": 7.678,
       "z": 37.13,
       "ry": 0,
+      "s": 1
+    },
+    {
+      "target": "island.village.huts:3",
+      "x": -12.915,
+      "z": 32.139,
+      "ry": -1.05,
       "s": 1
     },
     {
@@ -247,6 +351,20 @@
       "target": "island.village.totems:0",
       "x": 15.954,
       "z": 27.125,
+      "ry": 0.15,
+      "s": 1
+    },
+    {
+      "target": "island.ruins.ruinWalls:3",
+      "x": -19.369,
+      "z": -37.717,
+      "ry": 0,
+      "s": 1
+    },
+    {
+      "target": "island.ruins.ruinWalls:5",
+      "x": -16.916,
+      "z": -27.426,
       "ry": 0.15,
       "s": 1
     },
@@ -358,6 +476,10 @@
     },
     {
       "target": "reuse.lowWalls:3",
+      "removed": true
+    },
+    {
+      "target": "reuse.lowWalls:5",
       "removed": true
     },
     {

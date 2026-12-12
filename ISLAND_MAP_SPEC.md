@@ -306,9 +306,9 @@ SHORE_GLSL_UNIFORMS / SHORE_GLSL      // 供 ocean 着色器
 | fernClumps | 30–38 | 林下层 |
 | bambooClumps | 16–20 | 村后/林间 |
 | bushes | 42–52 | 林缘 + 村舍旁 + 沙滩内缘 |
-| vineDrapes | 26–34 | 大树/遗迹/林缘 |
+| ~~vineDrapes~~ | 0 | 按需求从地图整体移除（`vine-drape` 模型/构建器仍留在资产库，见 ISLAND_ASSETS.md F7） |
 | fallenLogs | 8–12 | 林间 |
-| grassTufts | 170–210 | 全岛地被点缀 |
+| grassTufts | 170–210 | 草地上（`grassPlateRadius()` 内；沙滩环不摆放草/莎草） |
 | huts / hutRuins | 3–4 / 2–3 | 草村 |
 | fences | 7–9 | 村界 |
 | dryingRacks | 2–3 | 村内 |
@@ -321,6 +321,13 @@ SHORE_GLSL_UNIFORMS / SHORE_GLSL      // 供 ocean 着色器
 | **掩体（reuse）** | crates 14–20 · barrels 12–18 · lowWalls 8–12 · stalls 3–4 · campfires 1–2 | 石垒矮墙 1.25m、货箱 0.82m、木桶 0.94m 均可作掩体 |
 
 敌人出生点 ≥ 20（`resolve.minCount=18`），全部在 r 24–50、避开 collider；Boss 需要 1.45 m 环形空地。
+
+> **2026-11-17 产品反馈：沙滩上不要草。** `props.json` 的 `grassTufts` 只保留在草地边界
+> （`src/world/island-terrain.js` 导出的 `grassPlateRadius()`，即地面草地/沙滩的绘制边界）以内，
+> 原来 282 簇里有 18 簇长在沙上，已删除（余 264 簇）；`src/world/island-scatter.js` 删除了
+> `beachGrass` 干莎草 pass，`dry` 干莎草与 `isGrassXZ()` 也改为严格按 `grassPlateRadius()` 判定，
+> 因此 P1 草场 / 干莎草 / 蕨类都不会再压到沙上。沙滩上只保留惰性杂物：贝壳/珊瑚碎石、浮木片、
+> 潮线海藻带（wrack），以及既有的椰树/灌木等非草植被。
 
 ---
 

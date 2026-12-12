@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { matrixFor } from '../core.js';
 import {
   boltGeo,
   cylGeo,
@@ -14,6 +13,115 @@ import {
 
 export const meta = { id: 'well', kind: 'world', group: 'hero', label: '水井 · WELL' };
 
+const SHAFT_APERTURE_Y = 0.065;
+const SHAFT_RADIUS = 1.744;
+
+function buildShaftDepth(ctx, x, z, segments) {
+  // The aperture stands just above the paving. Project the lining down through it
+  // so the shaft can also be placed over the editor's terrain and preview platform.
+  const geometry = new THREE.CircleGeometry(SHAFT_RADIUS + 0.018, segments);
+  geometry.rotateX(-Math.PI / 2);
+  const material = new THREE.ShaderMaterial({
+    name: 'well-shaft-depth',
+    fog: true,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      stoneMap: { value: ctx.materials.stone.map },
+      shaftRadius: { value: SHAFT_RADIUS },
+      apertureY: { value: SHAFT_APERTURE_Y },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vOpening;
+      varying vec3 vLocalEye;
+      #include <fog_pars_vertex>
+      void main() {
+        vec3 eyeOffset = cameraPosition - modelMatrix[3].xyz;
+        vec3 localX = modelMatrix[0].xyz;
+        vec3 localY = modelMatrix[1].xyz;
+        vec3 localZ = modelMatrix[2].xyz;
+        vLocalEye = vec3(dot(eyeOffset, localX) / dot(localX, localX),
+                         dot(eyeOffset, localY) / dot(localY, localY),
+                         dot(eyeOffset, localZ) / dot(localZ, localZ));
+        vOpening = position.xz;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D stoneMap;
+      uniform float shaftRadius;
+      uniform float apertureY;
+      varying vec2 vOpening;
+      varying vec3 vLocalEye;
+      #include <common>
+      #include <fog_pars_fragment>
+      void main() {
+        vec3 ray = normalize(vec3(vOpening.x, 0.0, vOpening.y) - vLocalEye);
+        vec3 shadow = vec3(0.0012, 0.0014, 0.0015);
+        vec3 color = shadow;
+        float horizontal = dot(ray.xz, ray.xz);
+        if (horizontal > 0.00001 && ray.y < 0.0) {
+          float along = dot(vOpening, ray.xz);
+          float radiusDelta = min(0.0, dot(vOpening, vOpening) - shaftRadius * shaftRadius);
+          float distanceToWall = (-along + sqrt(along * along - horizontal * radiusDelta)) / horizontal;
+          vec2 wall = vOpening + ray.xz * distanceToWall;
+          float depth = -ray.y * distanceToWall;
+          vec2 stoneUV = vec2(atan(wall.x, wall.y) * shaftRadius, apertureY - depth) / 0.9;
+          float light = 1.0 - smoothstep(0.0, 3.2, depth);
+          vec3 stone = texture2D(stoneMap, stoneUV).rgb * vec3(0.058, 0.066, 0.058);
+          color = mix(shadow, stone, light * light);
+        }
+        gl_FragColor = vec4(color, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }
+    `,
+  });
+  const opening = new THREE.Mesh(geometry, material);
+  opening.position.set(x, SHAFT_APERTURE_Y, z);
+  opening.name = 'well-shaft-depth';
+  ctx.scene.add(opening);
+  ctx.objects.push(opening);
+  ctx.disposables.push(geometry);
+  ctx.materialsCustom.push(material);
+}
+
+function buildShaft(ctx, x, z, detailed) {
+  const segments = detailed ? 60 : 36;
+  const foundation = latheGeo([
+    [1.82, 0], [2.42, 0], [2.28, 0.22], [1.82, 0.22], [1.82, 0],
+  ], { segments, tile: 1.9 });
+  put(ctx, 'dark', foundation, x, 0, z);
+
+  // Descending profile faces into the well. Stepped radii leave recessed mortar joints.
+  const shaft = latheGeo([
+    [1.90, 1.095], [1.84, 1.05], [1.80, 0.97], [1.80, 0.81],
+    [1.83, 0.793], [1.83, 0.774], [1.79, 0.752], [1.78, 0.57],
+    [1.81, 0.551], [1.81, 0.532], [1.77, 0.509], [1.76, 0.32],
+    [1.79, 0.301], [1.79, 0.283], [1.75, 0.26], [SHAFT_RADIUS, 0.04],
+  ], { segments, tile: 0.9 });
+  const { position, uv } = shaft.attributes;
+  const colors = new Float32Array(position.count * 3);
+  const damp = new THREE.Color(0x58675a);
+  const dry = new THREE.Color(0xcbbca7);
+  const tint = new THREE.Color();
+  for (let i = 0; i < position.count; i++) {
+    const y = position.getY(i);
+    const light = THREE.MathUtils.smoothstep(y, SHAFT_APERTURE_Y, 1.09);
+    const angle = Math.atan2(position.getX(i), position.getZ(i));
+    const variation = 0.95 + 0.05 * Math.cos(angle * 7 + y * 4);
+    tint.copy(damp).lerp(dry, light).multiplyScalar((0.24 + light * 0.75) * variation);
+    tint.toArray(colors, i * 3);
+    uv.setY(i, y / 0.9);
+  }
+  shaft.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  put(ctx, 'wellShaft', shaft, x, 0, z, 0, 0, 0, { material: ctx.materials.stone, surface: 'stone' });
+
+  buildShaftDepth(ctx, x, z, segments);
+}
+
 /** Preview builder (stage/WebUI): applies the stage layout, then builds the model. */
 export function build(ctx) {
   buildWorld(ctx);
@@ -21,7 +129,6 @@ export function build(ctx) {
 
 /** Map assembly builder: builds every instance from ctx.data.layout. */
 export function buildWorld(ctx) {
-  const M = ctx.materials;
   const w = ctx.data.layout.hero.well;
   const cx = w.x;
   const cz = w.z;
@@ -52,8 +159,7 @@ export function buildWorld(ctx) {
   };
 
   // ------------------------------------------------------------------ plinth
-  // recessed dark foundation + lower rubble course (kept from the original look)
-  put(ctx, 'dark', cylGeo(2.28, 2.42, 0.22, { radial: hi ? 44 : 20, tile: 1.9 }), cx, 0.11, cz);
+  buildShaft(ctx, cx, cz, hi);
   stoneCourse(0.14, 2.36, 0.2, 0.34, hi ? 34 : 18, 0.0, 'stone', 2);
 
   if (hi) {
@@ -62,8 +168,6 @@ export function buildWorld(ctx) {
     stoneCourse(0.71, 2.06, 0.32, 0.22, 30, Math.PI / 30, 'stone', 5);
     mortarJoints(0.54, 2.07, 0.66, 0.21, 30, 0.0);
     stoneCourse(1.02, 2.03, 0.13, 0.38, 30, Math.PI / 30, 'stone', 7);
-    // chamfered inner lining (visible over the rim / from inside)
-    stoneCourse(0.62, 1.9, 0.92, 0.14, 24, 0.06, 'stoneDark', 11);
     // iron rim hoop + clamps
     put(ctx, 'metalDark', torusGeo(2.08, 0.036, { radialSeg: 8, tubularSeg: 40, tile: 0.8 }), cx, 1.12, cz, Math.PI / 2, 0, 0);
     for (let i = 0; i < 14; i++) {
@@ -93,19 +197,6 @@ export function buildWorld(ctx) {
     stoneCourse(1.02, 2.04, 0.12, 0.36, 18, 0, 'stone', 7);
     put(ctx, 'metalDark', torusGeo(2.08, 0.04, { radialSeg: 6, tubularSeg: 18, tile: 0.8 }), cx, 1.12, cz, Math.PI / 2, 0, 0);
   }
-
-  // inner shaft wall (dark), unchanged silhouette
-  put(ctx, 'dark', cylGeo(1.8, 1.8, 1.2, { radial: hi ? 44 : 18, tile: 1.6, open: true }), cx, 0.6, cz);
-
-  // water surface
-  const waterGeo = new THREE.CircleGeometry(1.78, hi ? 56 : 20);
-  const water = new THREE.Mesh(waterGeo, M.water);
-  water.rotation.x = -Math.PI / 2;
-  water.position.set(cx, 0.86, cz);
-  water.name = 'well-water';
-  ctx.scene.add(water);
-  ctx.objects.push(water);
-  ctx.disposables.push(waterGeo);
 
   // ------------------------------------------------------------- winch frame
   const postSpots = [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]];
@@ -149,6 +240,7 @@ export function buildWorld(ctx) {
       }
     }
   }
+  put(ctx, 'wood', plateGeo(3.56, 0.13, 0.15, { bevel: 0.013, tile: 1.3 }), cx, 3.22, cz - 0.46);
 
   // ------------------------------------------------------- winch, rope, bucket
   const drumX = cx;
@@ -184,34 +276,42 @@ export function buildWorld(ctx) {
     put(ctx, 'metal', rodGeo(cx - 1.78, drumY, drumZ, cx + 1.78, drumY, drumZ, 0.045, { radial: 6, tile: 1.0 }));
   }
 
-  // rope: coils on the drum + the hanging run down to the bucket
+  const bkX = drumX + 0.22;
+  const bkY = 0.35;
+  const bkZ = drumZ;
+  const bailTop = bkY + 0.29;
+
+  // The bearing blocks carry the axle from the rear posts to the drum.
+  for (const side of [-1, 1]) {
+    put(ctx, 'woodDark', plateGeo(0.14, 0.15, 0.64, { bevel: 0.01, tile: 1.2 }),
+      cx + side * 1.7, drumY - 0.04, cz - 1.44);
+  }
+  put(ctx, 'rope', rodGeo(drumX + 0.22, drumY - 0.12, drumZ, bkX, bailTop, bkZ, 0.022, { radial: 6, tile: 0.8 }));
+
+  // Rope coiled on the drum and resting on the rim.
   if (hi) {
     for (let i = 0; i < 5; i++) {
-      put(ctx, 'rust', torusGeo(0.205, 0.022, { radialSeg: 6, tubularSeg: 18, tile: 0.7 }), drumX - 0.7 + i * 0.34, drumY, drumZ, 0, Math.PI / 2, 0);
+      put(ctx, 'rope', torusGeo(0.205, 0.022, { radialSeg: 6, tubularSeg: 18, tile: 0.7 }), drumX - 0.7 + i * 0.34, drumY, drumZ, 0, Math.PI / 2, 0);
     }
-    const ropePts = [
-      new THREE.Vector3(drumX + 0.2, drumY - 0.1, drumZ),
-      new THREE.Vector3(drumX + 0.24, drumY - 0.6, drumZ + 0.02),
-      new THREE.Vector3(drumX + 0.24, 1.42, drumZ),
-      new THREE.Vector3(drumX + 0.22, 1.12, drumZ),
-    ];
-    put(ctx, 'rust', tubeGeo(ropePts, 0.024, { tubularSeg: 20, radialSeg: 6, tile: 0.8 }));
     // coil of spare rope resting on the rim
     for (let i = 0; i < 3; i++) {
-      put(ctx, 'rust', torusGeo(0.16 - i * 0.012, 0.022, { radialSeg: 6, tubularSeg: 16, tile: 0.7 }),
-        cx + 1.5, 1.24 + i * 0.045, cz + 0.5, Math.PI / 2, 0, 0);
+      put(ctx, 'rope', torusGeo(0.16 - i * 0.012, 0.022, { radialSeg: 6, tubularSeg: 16, tile: 0.7 }),
+        cx + 1.9, 1.126 + i * 0.032, cz + 0.52, Math.PI / 2, 0, 0);
     }
-  } else {
-    put(ctx, 'rust', cylGeo(0.025, 0.025, 1.9, { radial: 6, tile: 0.8 }), drumX, 1.7, drumZ);
   }
 
-  // bucket
-  const bkX = drumX;
-  const bkY = 0.85;
-  const bkZ = drumZ;
+  // Hollow bucket with the handle meeting the hanging rope.
+  put(ctx, 'rust', latheGeo([
+    [0, -0.17], [0.17, -0.17], [0.195, -0.10], [0.22, 0.17],
+    [0.202, 0.17], [0.173, -0.113], [0.155, -0.14], [0, -0.14],
+  ], { segments: hi ? 24 : 12, tile: 1.0 }), bkX, bkY, bkZ);
+  const bail = [];
+  for (let i = 0; i <= 10; i++) {
+    const a = Math.PI * (i / 10);
+    bail.push(new THREE.Vector3(bkX + Math.cos(a) * 0.21, bkY + 0.12 + Math.sin(a) * 0.17, bkZ));
+  }
+  put(ctx, 'metalDark', tubeGeo(bail, 0.012, { tubularSeg: hi ? 16 : 8, radialSeg: 5, tile: 0.6 }));
   if (hi) {
-    put(ctx, 'rust', latheGeo([[0.02, -0.17], [0.17, -0.17], [0.2, -0.1], [0.22, 0.17], [0.2, 0.17], [0.185, 0.16]], { segments: 24, tile: 1.0 }),
-      bkX, bkY, bkZ);
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
       put(ctx, 'woodDark', plateGeo(0.045, 0.3, 0.02, { bevel: 0.006, tile: 0.9 }),
@@ -220,18 +320,10 @@ export function buildWorld(ctx) {
     for (const oy of [-0.12, 0.1]) {
       put(ctx, 'metalDark', torusGeo(oy < 0 ? 0.196 : 0.216, 0.014, { radialSeg: 6, tubularSeg: 20, tile: 0.6 }), bkX, bkY + oy, bkZ, Math.PI / 2, 0, 0);
     }
-    const bail = [];
-    for (let i = 0; i <= 10; i++) {
-      const a = Math.PI * (i / 10);
-      bail.push(new THREE.Vector3(bkX + Math.cos(a) * 0.21, bkY + 0.12 + Math.sin(a) * 0.17, bkZ));
-    }
-    put(ctx, 'metalDark', tubeGeo(bail, 0.012, { tubularSeg: 16, radialSeg: 5, tile: 0.6 }));
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       put(ctx, 'metal', boltGeo(0.012, 0.008), bkX + Math.sin(a) * 0.215, bkY - 0.06, bkZ + Math.cos(a) * 0.215, 0, a, 0);
     }
-  } else {
-    put(ctx, 'rust', latheGeo([[0.02, -0.17], [0.18, -0.17], [0.22, 0.17], [0.02, 0.17]], { segments: 12, tile: 1.0 }), bkX, bkY, bkZ);
   }
 
   // --------------------------------------------------- extra yard greebles
@@ -278,11 +370,9 @@ export function buildWorld(ctx) {
     }
   });
 
-  // shell canopy (cloth), lantern, practical light and the grime decal: unchanged
-  ctx.req.awnings.push({ type: 'canopy', x: cx, y: 3.32, z: cz, w: 4.0, d: 4.0, key: 'awning', pitch: 0.06, ry: 0, postH: 3.3, posts: [] });
+  // A rear awning shades the winch and leaves the shaft visible from above.
+  ctx.req.awnings.push({ type: 'canopy', x: cx, y: 3.32, z: cz - 1.24, w: 4.0, d: 1.56, key: 'awning', pitch: 0.06, ry: 0, postH: 3.3, posts: [] });
   ctx.req.lanterns.push({ x: cx + 1.2, y: 2.86, z: cz + 1.7, kind: 'warm', size: 0.3, hang: 3.3 });
   ctx.req.lights.push({ x: cx, y: 2.9, z: cz, color: 0xffa050, intensity: 7, distance: 8, kind: 'flicker' });
   ctx.req.decals.push({ x: cx + 2.9, y: 0.03, z: cz + 1.0, rx: -Math.PI / 2, ry: 0, cell: 'grime', w: 2.6, h: 2.6, opacity: 0.5 });
-  void M;
-  void matrixFor;
 }

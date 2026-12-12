@@ -16,7 +16,7 @@
  * Failures reject with `Error` whose `message` is the server's message and whose
  * extra fields (`status`, `issues`, `payload`) are kept for the UI to display.
  *
- * Placement payload shape (shared with src/world/placements.js and the spec §2):
+ * Placement payload shape (shared with src/world/shared/placements.js and the spec §2):
  *   { model: string, x: number, y: number, z: number, ry: number, s: number }
  *
  * v2 edits payload (spec MAP_EDITOR_V2_SPEC §2):

@@ -85,6 +85,26 @@ const PAL = {
   },
 };
 
+// Closer values along each blade keep the albedo matte under changing light.
+const WOODLAND_PAL = {
+  green: {
+    base: [63, 90, 62], mid: [86, 120, 81], tip: [99, 132, 89], hi: [94, 125, 85],
+    edge: [54, 79, 54], vein: [66, 93, 61], ridge: [128, 151, 114],
+  },
+  deep: {
+    base: [67, 93, 71], mid: [88, 118, 89], tip: [108, 133, 104], hi: [102, 127, 100],
+    edge: [57, 80, 62], vein: [69, 92, 70], ridge: [130, 151, 122],
+  },
+  pale: {
+    base: [75, 102, 67], mid: [101, 132, 86], tip: [116, 147, 98], hi: [111, 140, 94],
+    edge: [65, 90, 59], vein: [75, 101, 64], ridge: [137, 160, 114],
+  },
+  dry: {
+    base: [86, 81, 56], mid: [108, 104, 72], tip: [124, 116, 80], hi: [120, 112, 76],
+    edge: [77, 72, 52], vein: [83, 78, 53], ridge: [140, 131, 92],
+  },
+};
+
 /** rgb() css string from a palette channel with a luma multiplier + per-channel offset. */
 function shade(pal, key, mul = 1, add = [0, 0, 0], alpha = 1) {
   const c = pal[key];
@@ -169,7 +189,7 @@ function bladePath(ctx, len, wid, shape, lean, serrate, phase, asym = 1) {
 function paintLeaf(ctx, o) {
   const {
     x, y, ang, len, wid, shape, lean = 0, pal, rng, front = true,
-    holes = 0, dew = 0, dryTip = 0, mottling = 1, contrast = 1,
+    holes = 0, dew = 0, dryTip = 0, mottling = 1, contrast = 1, matte = false,
   } = o;
   const serrate = o.serrate ?? 0.045 + rng() * 0.06;
   const phase = o.phase ?? rng() * TAU;
@@ -208,9 +228,9 @@ function paintLeaf(ctx, o) {
 
     // ---- underside sliver: 2-4 px of dark leaf thickness peeking past the face
     ctx.save();
-    ctx.translate(2.4, 3.2);
+    ctx.translate(matte ? 1.1 : 2.4, matte ? 1.5 : 3.2);
     bladePath(ctx, len, wid, shape, lean, serrate, phase, asym);
-    ctx.fillStyle = shade(PAL.deep, 'edge', 1.05);
+    ctx.fillStyle = shade(matte ? WOODLAND_PAL.deep : PAL.deep, 'edge', 1.05);
     ctx.fill();
     ctx.restore();
   }
@@ -231,10 +251,10 @@ function paintLeaf(ctx, o) {
 
   // lateral sheen: the sky side of the blade is a touch lighter, the ground side darker
   const lat = ctx.createLinearGradient(0, -halfW, 0, halfW);
-  lat.addColorStop(0, 'rgba(232,246,196,0.10)');
-  lat.addColorStop(0.42, 'rgba(255,255,235,0.04)');
-  lat.addColorStop(0.66, 'rgba(16,30,12,0.12)');
-  lat.addColorStop(1, 'rgba(8,18,6,0.24)');
+  lat.addColorStop(0, matte ? 'rgba(180,187,156,0.08)' : 'rgba(232,246,196,0.10)');
+  lat.addColorStop(0.42, matte ? 'rgba(180,187,156,0.03)' : 'rgba(255,255,235,0.04)');
+  lat.addColorStop(0.66, matte ? 'rgba(16,30,12,0.06)' : 'rgba(16,30,12,0.12)');
+  lat.addColorStop(1, matte ? 'rgba(8,18,6,0.14)' : 'rgba(8,18,6,0.24)');
   ctx.fillStyle = lat;
   ctx.fillRect(-len * 0.08, -halfW * 1.5, len * 1.2, halfW * 3);
 
@@ -246,7 +266,8 @@ function paintLeaf(ctx, o) {
     const rr = (0.06 + rng() * 0.11) * len;
     const mg = ctx.createRadialGradient(len * s, yy, 0, len * s, yy, rr);
     const dark = rng() < 0.5;
-    mg.addColorStop(0, dark ? 'rgba(20,38,14,0.20)' : 'rgba(226,244,168,0.14)');
+    const lightPatch = matte ? 'rgba(172,183,144,0.10)' : 'rgba(226,244,168,0.14)';
+    mg.addColorStop(0, dark ? 'rgba(20,38,14,0.20)' : lightPatch);
     mg.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = mg;
     ctx.fillRect(len * s - rr, yy - rr, rr * 2, rr * 2);
@@ -305,7 +326,7 @@ function paintLeaf(ctx, o) {
   }
 
   // ---- translucent tip bloom: the light that gets *through* a sunlit blade
-  if (front) {
+  if (front && !matte) {
     const bg = ctx.createRadialGradient(len * 0.84, 0, 0, len * 0.84, 0, len * 0.42);
     bg.addColorStop(0, 'rgba(238,246,158,0.24)');
     bg.addColorStop(0.55, 'rgba(214,238,146,0.10)');
@@ -332,16 +353,18 @@ function paintLeaf(ctx, o) {
   ctx.globalAlpha = front ? 0.55 : 0.4;
   ctx.lineWidth = Math.max(1.1, len * 0.006);
   ctx.stroke();
-  ctx.save();
-  bladePath(ctx, len, wid, shape, lean, serrate, phase, asym);
-  ctx.clip();
-  ctx.translate(0, -Math.max(1.1, len * 0.008));
-  bladePath(ctx, len, wid, shape, lean, serrate, phase, asym);
-  ctx.strokeStyle = pal.gloss;
-  ctx.globalAlpha = front ? 0.30 : 0.16;
-  ctx.lineWidth = Math.max(1.4, len * 0.011);
-  ctx.stroke();
-  ctx.restore();
+  if (!matte) {
+    ctx.save();
+    bladePath(ctx, len, wid, shape, lean, serrate, phase, asym);
+    ctx.clip();
+    ctx.translate(0, -Math.max(1.1, len * 0.008));
+    bladePath(ctx, len, wid, shape, lean, serrate, phase, asym);
+    ctx.strokeStyle = pal.gloss;
+    ctx.globalAlpha = front ? 0.30 : 0.16;
+    ctx.lineWidth = Math.max(1.4, len * 0.011);
+    ctx.stroke();
+    ctx.restore();
+  }
   ctx.globalAlpha = 1;
 
   // ---- dew beads sit on the face (local-space lights, so they never "stick" to the sun)
@@ -378,35 +401,36 @@ function stemAt(twig, t) {
 function makeCluster({
   twig, count, seed, palette = PAL.green, lenMin, lenMax, widRatio, shape = 0.72,
   spread = 1.02, backChance = 0.34, holes = 1, dew = 2, dryTip = 0, mottling = 1,
-  depthMix = 0.3,
+  depthMix = 0.3, matte = false,
 }) {
   const rng = makeRNG(seed);
   const blades = [];
   for (let i = 0; i < count; i++) {
-    const t = 0.06 + (i / Math.max(1, count - 1)) * 0.86;
+    const spacing = (i + (matte ? (rng() - 0.5) * 0.85 : 0)) / Math.max(1, count - 1);
+    const t = 0.06 + spacing * 0.86;
     const p = stemAt(twig, t);
     const side = i % 2 ? 1 : -1;
     const front = rng() > backChance;
     const depth = front ? 1 + Math.floor(rng() * 2 + depthMix) : 0;
     const len = (lenMin + rng() * (lenMax - lenMin)) * (1 - 0.26 * t) * (0.92 + rng() * 0.16);
-    const ang = p.a + side * (spread * (0.82 + rng() * 0.36)) + (rng() - 0.5) * 0.3;
+    const ang = p.a + side * (spread * (0.82 + rng() * 0.36)) + (rng() - 0.5) * (matte ? 0.65 : 0.3);
     blades.push({
       x: p.x + (rng() - 0.5) * 7,
       y: p.y + (rng() - 0.5) * 7,
       ang,
       len,
-      wid: len * widRatio * (0.9 + rng() * 0.2),
+      wid: len * widRatio * (matte ? 0.55 + rng() * 0.65 : 0.9 + rng() * 0.2),
       shape: shape * (0.9 + rng() * 0.2),
       lean: (rng() - 0.5) * len * 0.1,
       // shape coefficients kept on the blade so the height pass traces the same silhouette
-      serrate: 0.045 + rng() * 0.06,
+      serrate: (0.045 + rng() * 0.06) * (matte ? 0.25 : 1),
       phase: rng() * TAU,
       asym: 0.9 + rng() * 0.2,
-      pal: leafPalette(front ? palette : PAL.deep, rng, {
-        luma: front ? 0.2 : 0.12,
-        warm: front ? 38 : 14,
-        cool: front ? 28 : 12,
-        boost: front ? 1.03 : 0.88,
+      pal: leafPalette(front ? palette : matte ? WOODLAND_PAL.deep : PAL.deep, rng, {
+        luma: matte ? 0.13 : front ? 0.2 : 0.12,
+        warm: matte ? 18 : front ? 38 : 14,
+        cool: matte ? 14 : front ? 28 : 12,
+        boost: matte ? 0.96 : front ? 1.03 : 0.88,
       }),
       front,
       depth,
@@ -414,7 +438,8 @@ function makeCluster({
       dew: front && rng() < 0.5 ? dew : 0,
       dryTip: dryTip * (0.55 + rng() * 0.7),
       mottling,
-      contrast: front ? 1 : 0.5,
+      contrast: matte ? 0.55 : front ? 1 : 0.5,
+      matte,
       rngSeed: (seed ^ Math.imul(i + 1, 0x9e3779b1)) >>> 0,
     });
     blades[blades.length - 1].rng = makeRNG(blades[blades.length - 1].rngSeed);
@@ -422,6 +447,22 @@ function makeCluster({
   // back layer first, then front leaves left-to-right so overlaps follow the growth axis
   blades.sort((a, b) => a.depth - b.depth || a.x - b.x);
   return { twigs: [twig], blades };
+}
+
+function makeWoodlandCluster(options) {
+  const { twig, palette, count, widRatio, shape } = options;
+  const woodlandPalette = palette === PAL.pale ? WOODLAND_PAL.pale
+    : palette === PAL.dry ? WOODLAND_PAL.dry : WOODLAND_PAL.green;
+  return makeCluster({
+    ...options,
+    twig: { ...twig, y0: 256 + (twig.y0 - 256) * 0.48, y1: 256 + (twig.y1 - 256) * 0.65, w: twig.w * 0.56 },
+    palette: woodlandPalette,
+    count: Math.round(count * 1.25),
+    widRatio: widRatio * 0.62,
+    shape: shape + 0.42,
+    dew: 0,
+    matte: true,
+  });
 }
 
 /** Paint one cluster onto the albedo cell canvas (already translated to the cell origin). */
@@ -447,7 +488,7 @@ function paintCluster(ctx, cluster) {
 }
 
 /** Cluster cavity + sun-side bloom pass, clipped to already-painted blades. */
-function paintClusterGrade(ctx, bbox) {
+function paintClusterGrade(ctx, bbox, matte) {
   ctx.save();
   ctx.globalCompositeOperation = 'source-atop';
   // interior shadow around the twig core
@@ -459,11 +500,13 @@ function paintClusterGrade(ctx, bbox) {
   ctx.fillStyle = g;
   ctx.fillRect(x - r, y - r, r * 2, r * 2);
   // warm translucent bloom on the outer (sun-side, +U/+V) fringe
-  const b = ctx.createRadialGradient(x + r * 0.62, y - r * 0.5, 0, x + r * 0.62, y - r * 0.5, r * 0.9);
-  b.addColorStop(0, 'rgba(214,236,140,0.13)');
-  b.addColorStop(1, 'rgba(214,236,140,0)');
-  ctx.fillStyle = b;
-  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  if (!matte) {
+    const b = ctx.createRadialGradient(x + r * 0.62, y - r * 0.5, 0, x + r * 0.62, y - r * 0.5, r * 0.9);
+    b.addColorStop(0, 'rgba(214,236,140,0.13)');
+    b.addColorStop(1, 'rgba(214,236,140,0)');
+    ctx.fillStyle = b;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
   ctx.restore();
 }
 
@@ -519,7 +562,7 @@ function paintClusterHeight(ctx, cluster) {
 const CELLS = [
   {
     name: 'sprig',
-    cluster: () => makeCluster({
+    cluster: (grow) => grow({
       twig: { x0: 54, y0: 372, x1: 452, y1: 132, curve: 34, w: 9.5 },
       count: 15, seed: 0x41a1, palette: PAL.green,
       lenMin: 77, lenMax: 118, widRatio: 0.66, shape: 0.68, spread: 1.0,
@@ -529,15 +572,15 @@ const CELLS = [
   },
   {
     name: 'spray',
-    cluster: () => {
+    cluster: (grow) => {
       // two crossing fine twigs: 18 small leaves, the "distance / bush" cell
-      const main = makeCluster({
+      const main = grow({
         twig: { x0: 46, y0: 356, x1: 340, y1: 150, curve: -22, w: 7.5 },
         count: 10, seed: 0x83bb, palette: PAL.green,
         lenMin: 48, lenMax: 74, widRatio: 0.62, shape: 0.92, spread: 1.04,
         backChance: 0.38, holes: 0, dew: 1, mottling: 0.85,
       });
-      const second = makeCluster({
+      const second = grow({
         twig: { x0: 196, y0: 430, x1: 462, y1: 224, curve: 16, w: 6.0 },
         count: 8, seed: 0x83c7, palette: PAL.green,
         lenMin: 42, lenMax: 64, widRatio: 0.60, shape: 0.95, spread: 1.08,
@@ -553,7 +596,7 @@ const CELLS = [
   },
   {
     name: 'pale',
-    cluster: () => makeCluster({
+    cluster: (grow) => grow({
       twig: { x0: 58, y0: 366, x1: 448, y1: 148, curve: 26, w: 8.5 },
       count: 14, seed: 0x1f3d, palette: PAL.pale,
       lenMin: 74, lenMax: 112, widRatio: 0.68, shape: 0.62, spread: 0.98,
@@ -563,7 +606,7 @@ const CELLS = [
   },
   {
     name: 'dry',
-    cluster: () => makeCluster({
+    cluster: (grow) => grow({
       twig: { x0: 62, y0: 356, x1: 440, y1: 176, curve: 20, w: 7.0 },
       count: 10, seed: 0x2d77, palette: PAL.dry,
       lenMin: 64, lenMax: 106, widRatio: 0.51, shape: 0.92, spread: 1.08,
@@ -572,16 +615,6 @@ const CELLS = [
     grade: { x: 244, y: 252, r: 226 },
   },
 ];
-
-function paintCellAlbedo(ctx, cell) {
-  paintCluster(ctx, cell.cluster());
-  paintClusterGrade(ctx, cell.grade);
-}
-
-function paintCellHeight(ctx, cell) {
-  const cluster = cell.cluster();
-  paintClusterHeight(ctx, cluster);
-}
 
 // ---------------------------------------------------------------------------
 // assemble
@@ -601,7 +634,7 @@ function withCell(ctx, ox, oy, fn) {
   ctx.restore();
 }
 
-export function makeCanopy(aniso, reg) {
+function makeCanopyAtlas(aniso, reg, matte) {
   const albedo = el(S, S);
   const ctx = ctxOf(albedo);
   ctx.lineJoin = 'round';
@@ -618,8 +651,13 @@ export function makeCanopy(aniso, reg) {
   for (let i = 0; i < CELLS.length; i++) {
     const ox = (i % 2) * CELL;
     const oy = Math.floor(i / 2) * CELL;
-    withCell(ctx, ox, oy, (c) => paintCellAlbedo(c, CELLS[i]));
-    withCell(hctx, ox, oy, (c) => paintCellHeight(c, CELLS[i]));
+    const cell = CELLS[i];
+    const cluster = cell.cluster(matte ? makeWoodlandCluster : makeCluster);
+    withCell(ctx, ox, oy, (c) => {
+      paintCluster(c, cluster);
+      paintClusterGrade(c, cell.grade, matte);
+    });
+    withCell(hctx, ox, oy, (c) => paintClusterHeight(c, cluster));
   }
 
   // clean alpha: bleed RGB outward into the transparent ring (alpha stays 0)
@@ -627,8 +665,17 @@ export function makeCanopy(aniso, reg) {
 
   return {
     map: reg(textureFromCanvas(albedo, { aniso })),
-    normalMap: reg(normalFromHeightCanvas(height, NORMAL_STRENGTH, aniso)),
+    normalMap: reg(normalFromHeightCanvas(height, matte ? 1.25 : NORMAL_STRENGTH, aniso)),
   };
+}
+
+export function makeCanopy(aniso, reg) {
+  return makeCanopyAtlas(aniso, reg, false);
+}
+
+/** Matte, narrow-bladed foliage for the open-crowned jungle trees. */
+export function makeJungleCanopy(aniso, reg) {
+  return makeCanopyAtlas(aniso, reg, true);
 }
 
 export default makeCanopy;

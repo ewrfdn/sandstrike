@@ -402,7 +402,12 @@ try {
     result.screenshots.map = mapShot.replace(/\\/g, '/');
 
     // Map switching: rebuild the world for a second map (dispose -> createWorld).
-    const switchTarget = (mapBoot.maps || []).find((id) => id !== mapBoot.state.mapId);
+    // Prefer island-01 when it exists: it is the heavy v2 map AND the only one with the
+    // P2 tree LOD manager this suite regression-tests right below.
+    const islandMap = (mapBoot.maps || []).includes('island-01') ? 'island-01' : null;
+    const switchTarget = islandMap && islandMap !== mapBoot.state.mapId
+      ? islandMap
+      : (mapBoot.maps || []).find((id) => id !== mapBoot.state.mapId);
     if (switchTarget) {
       const switchStarted = Date.now();
       await mapPage.evaluate(async (mapId) => {
@@ -414,6 +419,45 @@ try {
       const switchShot = `${OUT}/devtools-03-map-${switchTarget}.png`;
       await mapPage.screenshot({ path: switchShot });
       result.screenshots.mapSwitch = switchShot.replace(/\\/g, '/');
+
+      // P2 tree LOD (island maps): `world.update(dt, time, camera)` must be driven with the
+      // free-fly camera, or every jungle-tree instance stays in the constructor-primed L0
+      // bucket (all trees full detail, no distance re-bucketing) — pre-P2.1 every layer was
+      // `count 0`, which is also why the v2 editor could not pick those trees. Wait a few
+      // animation frames, then require evidence of camera-driven re-bucketing (mid/far
+      // layers populated), which the primed-L0 state cannot fake.
+      if (switchTarget === islandMap) {
+        const treeLod = await mapPage.evaluate(async () => {
+          const raf = () => new Promise((done) => requestAnimationFrame(() => done()));
+          await raf();
+          await raf();
+          await raf();
+          const ctx = window.__mapStage?.debug?.world?.debug?.ctx || null;
+          const lod = ctx?.islandTrees || null;
+          if (!lod) return { hasLod: false };
+          let near = 0;
+          let totalVariants = 0;
+          let mid = 0;
+          let far = 0;
+          for (const variant of lod.variants) {
+            const inVariant = variant.nearBark.instanceMatrix?.count ?? 0;
+            totalVariants += (variant.nearBark.instanceMatrix?.count ?? 0);
+            near += variant.nearBark.count;
+            mid += variant.midBark.count;
+            far += variant.far ? variant.far.count : 0;
+          }
+          return { hasLod: true, variants: lod.variants.length, near, mid, far, visible: near + mid + far, totalVariants };
+        });
+        result.map.treeLod = treeLod;
+        check(
+          'island tree LOD re-buckets from the free-fly camera',
+          treeLod.hasLod === true
+            && treeLod.visible > 0
+            && treeLod.near + treeLod.mid + treeLod.far <= treeLod.totalVariants
+            && treeLod.mid + treeLod.far > 0,
+          JSON.stringify(treeLod),
+        );
+      }
     }
   }
   await mapPage.close();
@@ -717,6 +761,101 @@ try {
     }
   }
   await editorPage.close();
+
+  // =========================================================================
+  // 3b) ISLAND EDITOR — jungle trees must keep a real pick box (v2.1 §2)
+  //     Regression: an authored object rebuilt OUTSIDE the world update loop used to
+  //     get a per-frame tree-LOD manager that never updates => empty group => empty
+  //     Box3 => the tree could not be selected ("no collision box, cannot select").
+  // =========================================================================
+  const islandMapId = (mapBoot.maps || []).includes('island-01') ? 'island-01' : null;
+  if (islandMapId && EDIT_MAP !== islandMapId) {
+    console.log('\n[3b] island editor tree picking');
+    const islandPage = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
+    watch(islandPage, 'island-editor');
+    const islandStarted = Date.now();
+    await islandPage.goto(`${BASE}/?automation=1&tab=editor&map=${islandMapId}&quality=${QUALITY}`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 60000,
+    });
+    await islandPage.waitForFunction(
+      () => window.__mapEditor?.state?.()?.ready === true || window.__mapEditor?.bootError,
+      null,
+      { timeout: MAP_TIMEOUT },
+    );
+    const islandBoot = await islandPage.evaluate(() => {
+      const editor = window.__mapEditor;
+      const state = editor.state();
+      const THREE = editor.debug.THREE;
+      const camera = editor.debug.camera;
+      const records = (editor.debug.authoredRecords || []).filter((record) => String(record.categoryId).includes('jungleTrees'));
+      const rect = document.querySelector('canvas').getBoundingClientRect();
+      let boxes = 0;
+      let empty = 0;
+      let pick = null;
+      for (const record of records) {
+        const group = record.group;
+        if (!group) continue;
+        group.updateWorldMatrix(true, true);
+        const box = new THREE.Box3().setFromObject(group);
+        if (box.isEmpty()) {
+          empty++;
+          continue;
+        }
+        boxes++;
+        const center = box.getCenter(new THREE.Vector3());
+        const ndc = center.clone().project(camera);
+        if (Math.abs(ndc.x) > 0.6 || Math.abs(ndc.y) > 0.6 || ndc.z > 1) continue;
+        const distance = camera.position.distanceTo(center);
+        if (!pick || distance < pick.distance) {
+          pick = {
+            distance,
+            x: Math.round(rect.left + ((ndc.x + 1) / 2) * rect.width),
+            y: Math.round(rect.top + ((1 - ndc.y) / 2) * rect.height),
+          };
+        }
+      }
+      return {
+        bootMs: 0,
+        ready: state.ready === true,
+        bootError: editor.bootError || null,
+        mapId: state.mapId,
+        trees: records.length,
+        boxes,
+        empty,
+        pick: pick ? { x: pick.x, y: pick.y } : null,
+      };
+    });
+    islandBoot.bootMs = Date.now() - islandStarted;
+    result.islandEditor = islandBoot;
+    check(
+      'island editor boots with the authored tree layer',
+      islandBoot.ready && !islandBoot.bootError && islandBoot.trees >= 10,
+      islandBoot.bootError || `${islandBoot.trees} trees in ${(islandBoot.bootMs / 1000).toFixed(1)}s`,
+    );
+    check(
+      'island authored trees have a non-empty pick box',
+      islandBoot.trees > 0 && islandBoot.empty === 0 && islandBoot.boxes === islandBoot.trees,
+      `${islandBoot.boxes}/${islandBoot.trees} boxes, ${islandBoot.empty} empty`,
+    );
+    if (islandBoot.pick) {
+      await islandPage.mouse.click(islandBoot.pick.x, islandBoot.pick.y);
+      await sleep(300);
+      const selected = await islandPage.evaluate(() => window.__mapEditor.state().selected);
+      result.islandEditor.selected = selected;
+      check(
+        'clicking an island jungle tree selects it',
+        !!selected && selected.kind === 'authored' && String(selected.id).includes('jungleTrees'),
+        JSON.stringify(selected),
+      );
+    } else {
+      note('island editor: no jungle tree projected inside the viewport — click check skipped');
+    }
+    const islandShot = `${OUT}/devtools-06-island-editor.png`;
+    await islandPage.screenshot({ path: islandShot });
+    result.screenshots.islandEditor = islandShot.replace(/\\/g, '/');
+    await islandPage.close();
+  }
 
   // =========================================================================
   // 4) Errors

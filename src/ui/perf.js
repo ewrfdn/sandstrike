@@ -1,10 +1,9 @@
 /**
  * Frame counter (FPS) meter.
  *
- * Split out of the old monolithic `src/ui.js`. Sampling piggybacks on the UI
- * rAF loop (`sample(now)` every frame); only the *display* is rate-limited
- * (text <= 8 Hz, graph <= 14.3 Hz), so the meter costs next to nothing. Stats
- * cover a ~500 ms rolling window of raw, unclamped frame deltas.
+ * The game samples rendered frames. The UI loop refreshes the text at up to
+ * 8 Hz and the graph at up to 14.3 Hz. Stats cover a ~500 ms rolling window
+ * of unclamped render intervals.
  *
  * The core exposes this instance as the QA hook `ui.perf` (fps / frameMs /
  * worstMs / samples / level) — `samples` stays monotonic across window resets
@@ -62,7 +61,7 @@ export class PerfMeter {
     return this._perf;
   }
 
-  /** Raw frame delta, fed once per rAF tick before any clamping. */
+  /** Records the timestamp of an actual game render. */
   sample(now) {
     if (this.disposed) return;
     const last = this._last;

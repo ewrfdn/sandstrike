@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { makeInstanced, mergeGeometries, transformed, matrixFor } from '../core.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TAU, makeInstanced } from '../core.js';
 import { makeRNG } from '../../utils.js';
 
-export const meta = { id: 'sacks', kind: 'world', group: 'clutter', label: '楹昏鍫?路 SACK PILE' };
+export const meta = { id: 'sacks', kind: 'world', group: 'clutter', label: '麻袋堆 · SACK PILE' };
 
 /** Preview builder (stage/WebUI): applies the stage layout, then builds the model. */
 export function build(ctx) {
@@ -14,177 +15,137 @@ export function buildWorld(ctx) {
   buildSackFamily(ctx, false);
 }
 
-// ---------------------------------------------------------------------------
-// Burlap sack geometry
-//
-// One merged BufferGeometry (body + gathered neck + cinched rope tie + knot rope
-// ends + floppy ears) so the whole sack instances with a single draw / material.
-// Dimensions: 0.60 m wide, 0.41 m deep, ~1.06 m tall, flat weighted bottom.
-// ---------------------------------------------------------------------------
-const SACK = {
-  halfX: 0.30,          // body half width  -> 0.60 m wide
-  halfY: 0.41,          // body half height -> body 0.82 m, ~1.05 m with neck/ears
-  halfZ: 0.205,         // body half depth  -> 0.41 m deep
-  exp: 3.0,             // superellipsoid exponent (rounded rectangular body)
-  tile: 0.55,           // metres per texture tile -> ~9 mm burlap weave
-  uRep: 3.45,           // texture repeats around the body
-};
+// Fill rises from a broad contact patch into the gathered mouth. Each section
+// gives its elevation and its radius across the width and depth of the sack.
+const PROFILE = [
+  [0, 0.205, 0.145], [0.018, 0.264, 0.169], [0.058, 0.295, 0.199],
+  [0.15, 0.305, 0.206], [0.31, 0.313, 0.202], [0.47, 0.283, 0.185],
+  [0.60, 0.238, 0.166], [0.71, 0.175, 0.125], [0.80, 0.124, 0.091],
+  [0.878, 0.082, 0.069], [0.91, 0.079, 0.067], [0.952, 0.109, 0.088],
+  [0.992, 0.073, 0.058], [1.004, 0.016, 0.018],
+];
 
-/** The albedo's dark rope strand (one of the drawn sack "tied ends") for the cinch.
- *  v is flipped because CanvasTextures default to flipY = true. */
-const ROPE_UV = { u: 0.1395, v0: 0.815, vSpan: 0.125 };
+const CORD = new THREE.Color(0xb6956d);
+const MOUTH = new THREE.Vector3(0.034, 0.898, -0.015);
 
-const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
-
-/** Cylindrical UVs: u follows the geometry's own angular parametrisation, v is world y. */
-function cylindricalUV(geo, { uRep = SACK.uRep, tile = SACK.tile, vOffset = 0 } = {}) {
-  const uv = geo.attributes.uv;
-  const pos = geo.attributes.position;
-  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * uRep, pos.getY(i) / tile + vOffset);
-  uv.needsUpdate = true;
+function makeSackBody(detail) {
+  const radial = detail ? 18 : 12;
+  // The closely spaced vertices on the split line carry the side seam.
+  const angles = [0, 0.06, ...Array.from({ length: radial - 1 }, (_, i) => (i + 1) / radial * TAU), TAU - 0.06, TAU];
+  const pos = [], uv = [], color = [], index = [];
+  for (const [height, radiusX, radiusZ] of PROFILE) {
+    const h = THREE.MathUtils.smoothstep(height, 0.52, 0.9);
+    const neck = THREE.MathUtils.smoothstep(height, 0.63, 0.93);
+    const rim = THREE.MathUtils.smoothstep(height, 0.918, 1.004);
+    const skirt = Math.max(0, 1 - Math.abs(height - 0.1) / 0.15);
+    for (const angle of angles) {
+      const cu = Math.cos(angle), su = Math.sin(angle);
+      const seam = 1 - Math.min(1, Math.min(angle, TAU - angle) / 0.06);
+      const pleat = Math.cos(7 * angle + height * 4.4);
+      const fold = 0.048 * Math.cos(angle * 3 - height * 9)
+        + 0.058 * skirt * Math.sin(angle * 5 + height * 12.6)
+        + (h * 0.13 + rim * 0.1) * pleat;
+      const distend = 1 + fold + seam * 0.018 * (1 - neck);
+      const x = Math.sign(cu) * Math.pow(Math.abs(cu), 0.82) * radiusX * distend + MOUTH.x * neck;
+      const y = height + rim * (Math.cos(angle * 4 + 0.7) * 0.013 + pleat * 0.009);
+      const z = Math.sign(su) * Math.pow(Math.abs(su), 0.83) * radiusZ * distend + MOUTH.z * neck;
+      const shade = 0.86 + Math.min(0.10, height * 0.7) + fold * 0.4 - seam * 0.17 * (1 - neck);
+      pos.push(x, y, z);
+      uv.push(0.08 + angle / TAU * 3.2, y / 0.53);
+      color.push(shade, shade * 0.99, shade * 0.96);
+    }
+  }
+  const row = angles.length;
+  for (let i = 0; i < PROFILE.length - 1; i++) {
+    for (let j = 0; j < row - 1; j++) {
+      const a = i * row + j;
+      index.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
+    }
+  }
+  for (const i of [0, PROFILE.length - 1]) {
+    const top = i > 0;
+    const center = pos.length / 3;
+    pos.push(top ? MOUTH.x : 0, PROFILE[i][0], top ? MOUTH.z : 0);
+    uv.push(0.04, PROFILE[i][0] / 0.53);
+    color.push(0.72, 0.71, 0.69);
+    for (let j = 0; j < row - 1; j++) {
+      const a = i * row + j;
+      if (top) index.push(center, a + 1, a);
+      else index.push(center, a, a + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
   return geo;
 }
 
-/** Rounded, slightly slumped burlap body with a flat weighted bottom. */
-function makeSackBody() {
-  const geo = new THREE.SphereGeometry(1, 22, 16);
-  const pos = geo.attributes.position;
-  const { halfX: HX, halfY: HY, halfZ: HZ, exp: N } = SACK;
-  const bodyH = HY * 2;
-  for (let i = 0; i < pos.count; i++) {
-    const dx = pos.getX(i);
-    const dy = pos.getY(i);
-    const dz = pos.getZ(i);
-    // map the unit sphere direction onto a superellipsoid (rounded box-ish silhouette)
-    const t = Math.pow(
-      Math.pow(Math.abs(dx) / HX, N) + Math.pow(Math.abs(dy) / HY, N) + Math.pow(Math.abs(dz) / HZ, N),
-      -1 / N,
-    );
-    let x = dx * t;
-    let z = dz * t;
-    let y = Math.max(0, dy * t + HY); // 0 (bottom) to 0.82 (top)
-    const ang = Math.atan2(z, x);
-    // soft flat bottom: gather the lower cap onto the contact plane
-    if (y < 0.12) y = 0.12 * Math.pow(y / 0.12, 2.4);
-    // weighted belly just above the floor
-    let hscale = 1 + 0.07 * Math.exp(-Math.pow((y - 0.24) / 0.18, 2));
-    // gathered shoulders narrowing into the neck
-    if (y > 0.60) hscale *= 1 - 0.70 * smooth01((y - 0.60) / (bodyH - 0.60));
-    // low-frequency fabric folds + a little slump asymmetry
-    hscale *= 1 + 0.026 * Math.sin(ang * 3 + y * 4.6 + 0.8) + 0.016 * Math.sin(ang * 5 - y * 4.1 + 2.1);
-    hscale *= 1 + 0.012 * Math.sin(y * 6.1 + 1.3);
-    x *= hscale;
-    z *= hscale;
-    // the sack settles onto one hip
-    x += 0.030 * Math.pow(y / bodyH, 2);
-    z += 0.018 * Math.pow(y / bodyH, 2);
-    pos.setXYZ(i, x, y, z);
-  }
-  geo.computeVertexNormals();
-  cylindricalUV(geo);
-  const out = transformed(geo, matrixFor(0, 0, 0));
-  geo.dispose();
-  return out;
-}
-
-/** Gathered neck: lathe profile from inside the shoulders up to the closed top. */
-function makeSackNeck() {
-  const profile = [
-    [0.200, 0.555],
-    [0.172, 0.660],
-    [0.138, 0.750],
-    [0.110, 0.820],
-    [0.097, 0.866],
-    [0.092, 0.898], // waist under the cinch band
-    [0.108, 0.932],
-    [0.124, 0.966], // soft gathered rim
-    [0.120, 0.986],
-    [0.070, 1.000],
-    [0.004, 1.006],
-  ].map(([r, y]) => new THREE.Vector2(r, y));
-  const geo = new THREE.LatheGeometry(profile, 16);
-  geo.computeVertexNormals();
-  cylindricalUV(geo);
-  const out = transformed(geo, matrixFor(0, 0, 0));
-  geo.dispose();
-  return out;
-}
-
-/** Cinched rope band around the neck + knot, UV-locked to the texture's dark rope strand. */
-function makeSackTie() {
-  const geos = [];
-  const band = new THREE.TorusGeometry(0.098, 0.025, 6, 18);
-  band.rotateX(Math.PI / 2);
-  band.translate(0, 0.898, 0);
-  const uv = band.attributes.uv;
+/** Retain a single fabric material while tinting the jute cord. */
+function paintPart(geo, tint, uRepeat, vRepeat) {
+  const uv = geo.attributes.uv;
+  const colors = new Float32Array(uv.count * 3);
   for (let i = 0; i < uv.count; i++) {
-    const around = uv.getX(i); // tubular direction -> runs along the dark strand
-    const tube = uv.getY(i); // around the rope -> samples across the strand
-    uv.setXY(i, ROPE_UV.u + (tube - 0.5) * 0.007, ROPE_UV.v0 + around * ROPE_UV.vSpan);
+    uv.setXY(i, uv.getX(i) * uRepeat, uv.getY(i) * vRepeat);
+    tint.toArray(colors, i * 3);
   }
-  geos.push(transformed(band, matrixFor(0, 0, 0)));
-  band.dispose();
-
-  // knot at the front of the tie, plus the two rope ends that hang from it
-  const knot = new THREE.SphereGeometry(0.038, 10, 8);
-  knot.scale(1.15, 0.85, 0.95);
-  const kuv = knot.attributes.uv;
-  for (let i = 0; i < kuv.count; i++) {
-    kuv.setXY(i, ROPE_UV.u + (kuv.getX(i) - 0.5) * 0.004, ROPE_UV.v0 + kuv.getY(i) * 0.05);
-  }
-  geos.push(transformed(knot, matrixFor(0.088, 0.898, 0.05)));
-  knot.dispose();
-
-  for (const [dx, dz, tilt] of [[-0.02, 0.012, 0.10], [0.028, -0.02, -0.16]]) {
-    const g = new THREE.CylinderGeometry(0.014, 0.009, 0.15, 5, 1, true);
-    const ruv = g.attributes.uv;
-    for (let i = 0; i < ruv.count; i++) {
-      ruv.setXY(i, ROPE_UV.u + (ruv.getX(i) - 0.5) * 0.006, ROPE_UV.v0 + ruv.getY(i) * ROPE_UV.vSpan * 0.45);
-    }
-    geos.push(transformed(g, matrixFor(0.092 + dx, 0.828, 0.052 + dz, tilt, 0.6, tilt * 0.6)));
-    g.dispose();
-  }
-  return geos;
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
 }
 
-/** Floppy folded fabric ears draped over the gathered rim. */
-function makeSackEars() {
-  const geos = [];
-  const ears = [
-    { ang: 0.35, tilt: 2.15, sx: 0.104, sy: 0.185, sz: 0.036, roll: 0.18 },
-    { ang: 2.30, tilt: 2.42, sx: 0.088, sy: 0.155, sz: 0.032, roll: -0.28 },
-    { ang: 4.15, tilt: 1.95, sx: 0.096, sy: 0.170, sz: 0.034, roll: 0.45 },
-  ];
-  for (const ear of ears) {
-    const g = new THREE.SphereGeometry(1, 10, 8);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      const vy = p.getY(i);
-      // taper the free end into a soft rounded fold instead of a cone
-      const taper = 1 - 0.28 * Math.max(0, vy);
-      p.setXYZ(i, p.getX(i) * taper, p.getY(i), p.getZ(i) * taper);
-    }
-    g.scale(ear.sx, ear.sy, ear.sz);
-    cylindricalUV(g, { uRep: 2.4 });
-    // local +Y ear, tipped outwards/flat (tilt ~pi/2 = sticking out, floppy)
-    const m = matrixFor(
-      Math.cos(ear.ang) * 0.086, 0.988, Math.sin(ear.ang) * 0.086,
-      0, Math.PI / 2 - ear.ang + ear.roll, 0,
-      1, 1, 1,
-    ).multiply(new THREE.Matrix4().makeRotationX(ear.tilt));
-    geos.push(transformed(g, m));
-    g.dispose();
+function makeSackTie(detail) {
+  const parts = [];
+  const ringSegments = detail ? 18 : 12;
+  const cordSegments = detail ? 5 : 4;
+  for (const [height, tilt] of [[-0.010, -0.07], [0.010, 0.04]]) {
+    const band = new THREE.TorusGeometry(0.085, 0.0105, cordSegments, ringSegments);
+    band.rotateX(Math.PI / 2 + tilt);
+    band.scale(1.05, 1, 0.89);
+    band.translate(MOUTH.x, MOUTH.y + height, MOUTH.z);
+    parts.push(paintPart(band, CORD, 1.08, 0.14));
   }
-  return geos;
+  const knot = new THREE.SphereGeometry(0.030, detail ? 8 : 6, detail ? 6 : 4);
+  knot.scale(1.15, 0.78, 0.84);
+  knot.translate(MOUTH.x + 0.031, MOUTH.y + 0.005, MOUTH.z - 0.079);
+  parts.push(paintPart(knot, CORD, 0.36, 0.18));
+  const start = new THREE.Vector3(MOUTH.x + 0.033, MOUTH.y, MOUTH.z - 0.082);
+  for (const [offset, length] of [[-0.041, 0.112], [0.043, 0.075]]) {
+    const path = new THREE.QuadraticBezierCurve3(
+      start,
+      start.clone().add(new THREE.Vector3(offset * 0.83, -length * 0.25, -0.022)),
+      start.clone().add(new THREE.Vector3(offset, -length, 0.018)),
+    );
+    parts.push(paintPart(new THREE.TubeGeometry(path, detail ? 5 : 3, 0.009, cordSegments, false), CORD, 0.35, 0.14));
+  }
+  return parts;
 }
 
-/** Build the single merged sack geometry, origin at the (flat) bottom centre. */
-function makeSackGeometry() {
-  const parts = [makeSackBody(), makeSackNeck(), ...makeSackTie(), ...makeSackEars()];
+/** Folded fabric flaps overlap the gathered mouth without forming a rigid collar. */
+function makeSackFlaps(detail) {
+  const fabric = new THREE.Color(0xf1e9dc);
+  return [[0.18, 0.086, 0.112, 1.85], [2.43, 0.077, 0.089, 2.35]].map(([angle, width, length, tilt]) => {
+    const flap = new THREE.SphereGeometry(1, detail ? 10 : 6, detail ? 7 : 4);
+    const pos = flap.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const x = pos.getX(i);
+      pos.setXYZ(i, x * width * (1 - 0.30 * Math.max(0, y)), y * length,
+        pos.getZ(i) * 0.021 + 0.017 * x * x + 0.012 * y * x);
+    }
+    flap.computeVertexNormals();
+    flap.rotateX(tilt);
+    flap.rotateY(angle);
+    flap.translate(MOUTH.x + Math.sin(angle) * 0.049, 0.984, MOUTH.z + Math.cos(angle) * 0.049);
+    return paintPart(flap, fabric, 0.57, 0.46);
+  });
+}
+
+function makeSackGeometry(detail) {
+  const parts = [makeSackBody(detail), ...makeSackTie(detail), ...makeSackFlaps(detail)];
   const merged = mergeGeometries(parts);
-  for (const p of parts) p.dispose();
-  merged.computeBoundingBox();
-  merged.translate(0, -merged.boundingBox.min.y, 0);
+  for (const part of parts) part.dispose();
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
   return merged;
@@ -249,7 +210,7 @@ function pileItems(cx, cz, count, rng) {
     const s = 0.88 + rng() * 0.12;
     // laid across the shoulders of the base row, roughly along the short axis
     const ry = Math.PI / 2 + (rng() - 0.5) * 0.55;
-    const gy = 0.50 + i * 0.40;
+    const gy = 0.47 + i * 0.36;
     // offset the butt end so the sack's centre sits over the pile
     const dirX = Math.sin(ry);
     const dirZ = Math.cos(ry);
@@ -283,8 +244,8 @@ function previewPile() {
     });
   }
   // a sack laid across the shoulders
-  items.push({ x: -Math.sin(Math.PI / 2 - 0.18) * 0.52, y: 0.50 + 0.215, z: -Math.cos(Math.PI / 2 - 0.18) * 0.52, rx: Math.PI / 2 + 0.06, ry: Math.PI / 2 - 0.18, rz: 0.04, s: 1.0, rest: true });
-  items.push({ x: -Math.sin(Math.PI / 2 + 0.22) * 0.50, y: 0.50 + 0.215 + 0.42, z: -Math.cos(Math.PI / 2 + 0.22) * 0.50, rx: Math.PI / 2 - 0.05, ry: Math.PI / 2 + 0.22, rz: -0.05, s: 0.94, rest: true });
+  items.push({ x: -0.44, y: 0.67, z: -0.18, rx: Math.PI / 2 + 0.10, ry: Math.PI / 2 - 0.18, rz: 0.06, s: 1.0, rest: true });
+  items.push({ x: -0.49, y: 1.015, z: 0.14, rx: Math.PI / 2 - 0.12, ry: Math.PI / 2 + 0.22, rz: -0.04, s: 0.94, rest: true });
   // two more leaning sacks flanking the pile (show the standing silhouette)
   items.push({ x: -0.86, y: 0.02, z: -0.34, rx: -0.04, ry: 0.62, rz: -0.20, s: 0.9 });
   items.push({ x: 0.88, y: 0.02, z: -0.30, rx: -0.05, ry: -0.55, rz: 0.18, s: 0.93 });
@@ -294,7 +255,7 @@ function previewPile() {
 function buildSackFamily(ctx, preview) {
   const L = ctx.data.layout;
   const M = ctx.materials;
-  const sackGeo = makeSackGeometry();
+  const sackGeo = makeSackGeometry(ctx.stage === true);
   const sackItems = [];
   const sackRng = makeRNG(881);
   if (preview) {

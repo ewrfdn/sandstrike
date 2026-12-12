@@ -1,11 +1,8 @@
 /**
  * COCONUT PALM — F2 (see ISLAND_ASSETS.md §2.1).
  *
- * An 8.5 m coconut palm for the island beach and the light gaps in the jungle. Rebuilt
- * with 2 seeded variants (the map alternates them), real saw-tooth *geometry* leaf scars
- * instead of painted V-bands, a crown of 14-18 lush drooping fronds (painted ribbon card
- * + geometric leaflets), a visible coconut cluster and 2 dead fronds still hanging off
- * the bole.
+ * An 8.5 m palm for island beaches and jungle clearings. Its two seeded variants
+ * have ring-scarred trunks, feathered crowns, hanging old fronds and coconut clusters.
  *
  * Collision contract (NOT to change — `formats/v2.js#coconutPalmFootprint` mirrors it):
  *   - trunk centre line = `trunkDx/trunkDz` (the beach sweep towards +X);
@@ -13,13 +10,15 @@
  *     bands 0-2 m and 2-6.6 s. Both are kept byte-identical to the shipped palm.
  *
  * Rules honoured here: metres, +Y up, base on y=0 within ±0.05, fronds on the
- * `frondLush` material (`tropicalFrond` texture, legacy palm UV layout), bark on
- * `barkTrop`, nuts on `barkMoss`, all randomness from one fixed-seed `makeRNG()`.
+ * `frondLush` material (`tropicalFrond` leaflet age atlas). The stem and fruits
+ * use the dedicated coconutBark and coconutHusk materials.
  */
 import * as THREE from 'three';
+import { frondUV } from '../../../textures/tropical-frond.js';
 import { makeInstanced, mergeGeometries, transformed, bakeVertexAO, TAU } from '../../core.js';
-import { makeRNG } from '../../../utils.js';
-import { isPreview, cylGeo, latheGeo, plateGeo, sphereGeo } from '../detail.js';
+import { makeRNG, smoothstep } from '../../../utils.js';
+import { COCONUT_SCARS_PER_TILE } from '../../../textures/coconut-bark.js';
+import { isPreview, latheGeo, plateGeo } from '../detail.js';
 
 export const meta = { id: 'coconut-palm', kind: 'world', group: 'flora', label: '椰子树 · COCONUT PALM' };
 
@@ -48,7 +47,6 @@ function island(ctx) {
 
 const TRUNK_H = 7.46; // trunk length before the crown collar (m)
 const CROWN_Y = 7.34; // where the fronds fan out
-const HEIGHT_LIMIT = 7.92; // tallest leaf tip (stage size target is 8.5 m)
 
 /** Trunk centre-line: the classic beach palm sweep (leans out over the water). */
 function trunkDx(y) {
@@ -80,7 +78,6 @@ const PALM_VARIANTS = [
     seed: 0x9e11,
     fronds: 20,
     bandGap: 0.235, // leaf scars every ~23 cm
-    bandShade: 0.16,
     boots: 9,
     trunkTags: 6,
     nuts: 7,
@@ -92,9 +89,8 @@ const PALM_VARIANTS = [
   {
     id: 'palm-b',
     seed: 0x3fa5,
-    fronds: 22,
+    fronds: 21,
     bandGap: 0.265,
-    bandShade: 0.2,
     boots: 11,
     trunkTags: 4,
     nuts: 8,
@@ -104,8 +100,6 @@ const PALM_VARIANTS = [
     frondK: 1.12,
   },
 ];
-
-const FROND_ORDER = [0, 9, 4, 13, 2, 11, 6, 15, 1, 8, 5, 14, 3, 12, 7, 10, 17, 16, 19, 18];
 
 /**
  * How deep the trunk sinks below the model origin on map builds (metres). The island
@@ -136,113 +130,86 @@ function mergeList(list) {
 }
 
 /**
- * Sweep a stack of circular rings (bottom -> top) into a tube.
- * Normals follow the ring slope, so the scar lips shade as real ridges.
- */
-function ringSweep(rings, { radial = 12, tile = 1.6, capTop = false, capBottom = false } = {}) {
-  const pos = [];
-  const nor = [];
-  const uv = [];
-  const idx = [];
-  const stride = radial + 1;
-  let vAcc = 0;
-  let prev = rings[0];
-  for (let i = 0; i < rings.length; i++) {
-    const ring = rings[i];
-    const dy = ring.y - prev.y;
-    const dr = ring.r - prev.r;
-    const slope = dr / Math.max(1e-4, Math.abs(dy));
-    const nl = Math.hypot(1, slope);
-    if (i > 0) vAcc += Math.hypot(dy, dr);
-    const circ = TAU * ring.r;
-    for (let j = 0; j <= radial; j++) {
-      const a = (j / radial) * TAU;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-      pos.push(ring.dx + ca * ring.r, ring.y, ring.dz + sa * ring.r);
-      nor.push(ca / nl, -slope / nl, sa / nl);
-      uv.push(((j / radial) * circ) / tile, vAcc / tile);
-    }
-    prev = ring;
-  }
-  for (let i = 0; i < rings.length - 1; i++) {
-    for (let j = 0; j < radial; j++) {
-      const a0 = i * stride + j;
-      const a1 = a0 + 1;
-      const b0 = a0 + stride;
-      const b1 = b0 + 1;
-      idx.push(a0, b1, a1, a0, b0, b1);
-    }
-  }
-  const cap = (i, up) => {
-    const ring = rings[i];
-    const base = i * stride;
-    const c = pos.length / 3;
-    pos.push(ring.dx, ring.y, ring.dz);
-    nor.push(0, up ? 1 : -1, 0);
-    uv.push(0.1, 0.1);
-    for (let j = 0; j < radial; j++) {
-      const a0 = base + j;
-      const a1 = base + j + 1;
-      if (up) idx.push(c, a1, a0);
-      else idx.push(c, a0, a1);
-    }
-  };
-  if (capTop) cap(rings.length - 1, true);
-  if (capBottom) cap(0, false);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  return geo;
-}
-
-// ---------------------------------------------------------------------------
-// trunk with real leaf-scar geometry
-// ---------------------------------------------------------------------------
-
-/**
- * Coconut trunk skeleton: a stack of rings whose radius carries a saw-tooth
- * "leaf-base lip" every `bandGap` metres. Each scar is a 4-ring profile:
- * quiet bark -> protruding lip (6-9 cm tall) -> recessed groove -> quiet bark.
- * This is real geometry (normals shade it), not the old painted horizontal bands
- * that produced the V-shaped smears.
+ * A complete circumference uses one texture tile at every height. Each shed
+ * leaf occupies a row of the bark tile, so the coloured scar follows the
+ * shallow lip around its whole circumference even as the trunk tapers.
  */
 function trunkGeo(hi, variant, buried = 0) {
-  const radial = hi ? 12 : 9;
+  const radial = hi ? 16 : 10;
+  const rng = makeRNG(variant.seed ^ 0xb012);
   const gap = variant.bandGap;
+  const tileRows = COCONUT_SCARS_PER_TILE;
   const rings = [];
-  // buried skirt: the lower trunk keeps its taper but widens into the sand, so a palm
-  // whose instance sits a metre above the actual beach surface never shows a cut disc
+  const addRing = (y, radius, row, groove = 0) => rings.push({ y, radius, v: row / tileRows, groove });
   if (buried > 0) {
-    rings.push({ y: -buried, r: trunkR(0) * 1.32, dx: trunkDx(0), dz: trunkDz(0) });
-    rings.push({ y: -buried * 0.62, r: trunkR(0) * 1.2, dx: 0, dz: 0 });
-    rings.push({ y: -buried * 0.3, r: trunkR(0) * 1.1, dx: 0, dz: 0 });
+    addRing(-buried, trunkR(0) * 1.32, -buried / gap);
+    addRing(-buried * 0.3, trunkR(0) * 1.10, -buried * 0.3 / gap);
   }
-  rings.push({ y: -0.04, r: trunkR(0) * 1.05, dx: 0, dz: 0 });
-  const steps = Math.max(9, Math.round((TRUNK_H - 0.1) / gap));
-  for (let b = 0; b < steps; b++) {
-    const y0 = 0.02 + b * gap;
-    const y1 = Math.min(TRUNK_H - 0.06, y0 + gap);
-    if (y1 <= y0) break;
-    const span = y1 - y0;
-    const rt = (y) => trunkR(y);
-    const dx = (y) => trunkDx(y);
-    const dz = (y) => trunkDz(y);
-    const lipH = Math.min(0.085, span * 0.36);
-    // 1) bark of the band (slight taper)
-    rings.push({ y: y0, r: rt(y0), dx: dx(y0), dz: dz(y0) });
-    // 2) lip rises: overhanging crown of the old leaf base
-    rings.push({ y: y0 + lipH * 0.55, r: rt(y0) * 1.055, dx: dx(y0 + lipH * 0.55), dz: dz(y0 + lipH * 0.55) });
-    rings.push({ y: y0 + lipH, r: rt(y0 + lipH) * 1.028, dx: dx(y0 + lipH), dz: dz(y0 + lipH) });
-    // 3) tucked groove above the lip
-    rings.push({ y: y0 + lipH * 1.5, r: rt(y0 + lipH * 1.5) * 0.982, dx: dx(y0 + lipH * 1.5), dz: dz(y0 + lipH * 1.5) });
-    // 4) back to bark just below the next scar
-    if (y1 < TRUNK_H - 0.08) rings.push({ y: y1, r: rt(y1), dx: dx(y1), dz: dz(y1) });
+  addRing(-0.04, trunkR(0) * 1.10, -0.04 / gap);
+  const count = Math.round((TRUNK_H - 0.1) / gap);
+  const spacing = Array.from({ length: count }, () => 0.78 + rng() * 0.44);
+  const total = spacing.reduce((sum, width) => sum + width, 0);
+  let y0 = 0.02;
+  for (let b = 0; b < count; b++) {
+    const span = (TRUNK_H - 0.10) * spacing[b] / total;
+    const lip = 0.002 + rng() * 0.005;
+    addRing(y0, trunkR(y0), b);
+    const lipY = y0 + span * 0.14;
+    addRing(lipY, trunkR(lipY) + lip, b + 0.14);
+    const notchY = y0 + span * 0.25;
+    addRing(notchY, trunkR(notchY) - lip * 0.47, b + 0.25, 1);
+    const faceY = y0 + span * 0.38;
+    addRing(faceY, trunkR(faceY), b + 0.38);
+    y0 += span;
   }
-  rings.push({ y: TRUNK_H, r: trunkR(TRUNK_H) * 0.86, dx: trunkDx(TRUNK_H), dz: trunkDz(TRUNK_H) });
-  return ringSweep(rings, { radial, tile: 1.35 });
+  addRing(TRUNK_H, trunkR(TRUNK_H) * 0.86, count + (TRUNK_H - y0) / gap);
+
+  const positions = [];
+  const uv = [];
+  const colors = [];
+  const indices = [];
+  const stride = radial + 1;
+  const offsetU = rng();
+  for (const [i, ring] of rings.entries()) {
+    const crown = smoothstep(6.25, TRUNK_H, ring.y);
+    const ground = smoothstep(-0.1, 1.2, ring.y);
+    for (let j = 0; j <= radial; j++) {
+      const u = j / radial;
+      const a = u * TAU;
+      // Leaf bases leave oblique, interrupted lines; the smooth changes in
+      // inclination also keep adjacent sections of the bole attached.
+      const lean = 0.022 * Math.sin(a + ring.y * 0.75 + offsetU * TAU)
+        + 0.010 * Math.sin(2 * a - ring.y * 0.61);
+      const y = ring.y + lean * smoothstep(0, 0.32, ring.y);
+      const faceR = trunkR(ring.y);
+      const wear = ring.y > 0 && ring.y < TRUNK_H ? 0.61 + 0.39 * Math.sin(a + Math.floor(ring.v * tileRows) * 1.7) : 1;
+      const r = (faceR + (ring.radius - faceR) * wear) * (1 + 0.012 * Math.sin(3 * a + ring.y * 0.72));
+      positions.push(trunkDx(y) + r * Math.cos(a), y, trunkDz(y) + r * Math.sin(a));
+      uv.push(u + offsetU, ring.v);
+      const tint = (0.83 + ground * 0.17) * (1 - ring.groove * 0.08);
+      colors.push(tint * (1 - crown * 0.42), tint * (1 - crown * 0.49), tint * (1 - crown * 0.58));
+      if (i < rings.length - 1 && j < radial) {
+        const k = i * stride + j;
+        indices.push(k, k + stride + 1, k + 1, k, k + stride, k + stride + 1);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  // UVs split at the rear of the cylinder, but illumination is continuous.
+  const normals = geo.attributes.normal;
+  const left = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  for (let k = 0; k < normals.count; k += stride) {
+    left.fromBufferAttribute(normals, k).add(right.fromBufferAttribute(normals, k + radial)).normalize();
+    normals.setXYZ(k, left.x, left.y, left.z);
+    normals.setXYZ(k + radial, left.x, left.y, left.z);
+  }
+  return geo;
 }
 
 /** Dry leaf-base boots: the hanging "beard" under the crown collar. */
@@ -270,12 +237,12 @@ function addBoots(bark, rng, variant) {
     const y = 1.2 + f * 5.0 + rng() * 0.1;
     const a = f * TAU * 2.2 + rng() * 0.6;
     const r = trunkR(y);
-    const out = new THREE.Vector3(Math.cos(a) * 0.97, -0.24, Math.sin(a) * 0.97).normalize();
+    const out = new THREE.Vector3(Math.cos(a) * 0.24, -1, Math.sin(a) * 0.24).normalize();
     const tan = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a));
     const nrm = new THREE.Vector3().crossVectors(out, tan).normalize();
     const m = new THREE.Matrix4().makeBasis(out, tan, nrm);
     m.setPosition(trunkDx(y) + Math.cos(a) * r * 0.98, y, trunkDz(y) + Math.sin(a) * r * 0.98);
-    pushGeo(bark, plateGeo(0.11 + rng() * 0.05, 0.065, 0.013, { bevel: 0.004, tile: 0.9 }), m);
+    pushGeo(bark, plateGeo(0.09 + rng() * 0.04, 0.043, 0.009, { bevel: 0.003, tile: 0.9 }), m);
   }
 }
 
@@ -318,7 +285,8 @@ function rootTubeGeo(points, radiusAt, { radial = 4, tile = 1 } = {}) {
       tmp.copy(N).multiplyScalar(ca).addScaledVector(B, sa);
       pos.push(points[i].x + tmp.x * r, points[i].y + tmp.y * r, points[i].z + tmp.z * r);
       nor.push(tmp.x, tmp.y, tmp.z);
-      uv.push((j / radial) * ((TAU * r) / tile), vAcc / tile);
+      // Roots sample the exposed fibres between two leaf scars.
+      uv.push((j / radial) * ((TAU * r) / tile), (0.45 + vAcc / tile * 0.5) / COCONUT_SCARS_PER_TILE);
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -327,7 +295,7 @@ function rootTubeGeo(points, radiusAt, { radial = 4, tile = 1 } = {}) {
       const a1 = a0 + 1;
       const b0 = a0 + stride;
       const b1 = b0 + 1;
-      idx.push(a0, b1, a1, a0, b0, b1);
+      idx.push(a0, a1, b1, a0, b1, b0);
     }
   }
   const geo = new THREE.BufferGeometry();
@@ -339,45 +307,37 @@ function rootTubeGeo(points, radiusAt, { radial = 4, tile = 1 } = {}) {
   return geo;
 }
 
-/**
- * Basal root flare: a crown of woody surface roots splaying out of the trunk foot, plus a
- * skirt of short root tassels. Coconut palms grow exactly this way on sand, and it removes
- * the "clean cut cylinder standing on nothing" read of the old stage hero (critic P0).
- * Roots stay at/above the model origin so the stage minY contract is unchanged.
- */
+/** Short adventitious rootlets hug the basal swell and disappear into the sand. */
 function addBaseRoots(list, rng, variant, buried = 0) {
   const count = 8;
   for (let i = 0; i < count; i++) {
-    const a = (i / count) * TAU + rng() * 0.42;
-    const outR = 0.34 + rng() * 0.26;
-    const drop = buried > 0 ? -0.12 - rng() * 0.22 : 0.004 + rng() * 0.02;
-    const y0 = 0.34 + rng() * 0.34;
-    const r0 = 0.052 + rng() * 0.028;
-    const pts = [];
-    const steps = 6;
-    for (let k = 0; k <= steps; k++) {
-      const t = k / steps;
-      const rr = 0.05 + outR * Math.pow(t, 0.72);
-      pts.push(new THREE.Vector3(
-        Math.cos(a) * rr + Math.sin(t * 4.1 + i) * 0.03,
-        y0 * (1 - t) + drop * Math.pow(t, 1.5),
-        Math.sin(a) * rr + Math.cos(t * 3.7 + i * 1.3) * 0.03
-      ));
+    const angle = (i / count) * TAU + rng() * 0.42;
+    const spread = 0.018 + rng() * 0.038;
+    const ground = buried > 0 ? -0.10 - rng() * 0.12 : -0.037 + rng() * 0.004;
+    const top = 0.08 + rng() * 0.13;
+    const radius = 0.009 + rng() * 0.006;
+    for (let j = 0; j < 3; j++) {
+      const points = [];
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        const y = top * (1 - j * 0.12) * (1 - t) + ground * t;
+        const a = angle + j * 0.065 + 0.05 * Math.sin(t * 3 + i + j);
+        const r = trunkR(y) * (0.98 + t * 0.13) + spread * t * t;
+        points.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+      }
+      pushGeo(list, rootTubeGeo(points, t => radius * (1 - 0.65 * t), { radial: 4 }));
     }
-    // 7 sides, not 4: a square-prism root read as a black wooden beam up close
-    pushGeo(list, rootTubeGeo(pts, (t) => r0 * (1 - t * 0.82) + 0.008, { radial: 7, tile: 1.0 }));
   }
-  // short root tassels hugging the foot: they break the silhouette of the fat flare
   for (let i = 0; i < 7; i++) {
     const a = (i / 7) * TAU + rng() * 0.6;
-    const h = 0.12 + rng() * 0.16;
-    const rr = trunkR(0) * (0.98 + rng() * 0.1);
-    const pts = [
-      new THREE.Vector3(Math.cos(a) * rr, 0.02 + h, Math.sin(a) * rr),
-      new THREE.Vector3(Math.cos(a) * (rr + 0.03), 0.01 + h * 0.4, Math.sin(a) * (rr + 0.03)),
-      new THREE.Vector3(Math.cos(a) * (rr + 0.06), buried > 0 ? -0.1 : 0.002, Math.sin(a) * (rr + 0.06)),
+    const h = 0.04 + rng() * 0.06;
+    const r = trunkR(0) * (1.01 + rng() * 0.05);
+    const points = [
+      new THREE.Vector3(Math.cos(a) * r * 0.92, h, Math.sin(a) * r * 0.92),
+      new THREE.Vector3(Math.cos(a) * r, 0.015, Math.sin(a) * r),
+      new THREE.Vector3(Math.cos(a) * (r + 0.023), buried > 0 ? -0.13 : -0.037, Math.sin(a) * (r + 0.023)),
     ];
-    pushGeo(list, rootTubeGeo(pts, (t) => 0.016 * (1 - t * 0.55), { radial: 5, tile: 0.8 }));
+    pushGeo(list, rootTubeGeo(points, t => 0.009 * (1 - t * 0.6), { radial: 4 }));
   }
 }
 
@@ -414,6 +374,23 @@ function addCollar(bark, rng, variant) {
   }
 }
 
+const HUSK_TONES = [0x9c863e, 0x939445, 0xa97c3b, 0x9c904d, 0x83603b, 0x765638];
+
+function tintHusk(nut, tone) {
+  const pigment = new THREE.Color(tone);
+  const normal = nut.attributes.normal;
+  const colors = new Float32Array(normal.count * 3);
+  for (let i = 0; i < normal.count; i++) {
+    const ny = normal.getY(i);
+    // Weathered fibre gathers at the blossom end of the husk.
+    const wear = Math.max(0, -ny) ** 3;
+    colors[i * 3] = pigment.r * (1 - 0.27 * wear);
+    colors[i * 3 + 1] = pigment.g * (1 - 0.41 * wear);
+    colors[i * 3 + 2] = pigment.b * (1 - 0.37 * wear);
+  }
+  nut.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
 /** Coconut cluster tucked under the crown collar, hanging into view below the boots. */
 function addCoconuts(nuts, rng, variant) {
   const cx = trunkDx(CROWN_Y);
@@ -425,21 +402,23 @@ function addCoconuts(nuts, rng, variant) {
     const rr = ring + rng() * 0.1;
     const y = CROWN_Y - 0.5 - (i < 4 ? 0 : 0.16) - rng() * 0.12;
     const r = 0.108 + rng() * 0.026;
-    const nut = sphereGeo(r, { segW: 8, segH: 6, tile: 0.7 });
+    const nut = new THREE.SphereGeometry(r, 8, 6);
+    tintHusk(nut, HUSK_TONES[i % 4]);
     nut.scale(1, 1.16, 1);
     pushGeo(nuts, nut, new THREE.Matrix4().makeTranslation(cx + Math.cos(a) * rr, y, cz + Math.sin(a) * rr));
   }
   // a couple of older brown nuts hanging lower on the far side
   for (let i = 0; i < 2; i++) {
     const a = 2.4 + i * 0.5;
-    const nut = sphereGeo(0.095, { segW: 7, segH: 5, tile: 0.7 });
+    const nut = new THREE.SphereGeometry(0.095, 7, 5);
+    tintHusk(nut, HUSK_TONES[4 + i]);
     nut.scale(1, 1.1, 1);
     pushGeo(nuts, nut, new THREE.Matrix4().makeTranslation(cx + Math.cos(a) * 0.28, CROWN_Y - 0.74, cz + Math.sin(a) * 0.28));
   }
 }
 
 // ---------------------------------------------------------------------------
-// fronds (legacy palm UV layout: painted ribbon card + opaque rib leaflets)
+// pinnate fronds
 // ---------------------------------------------------------------------------
 
 /**
@@ -462,7 +441,7 @@ function frondMatrix(yaw, tilt) {
 }
 
 /** Tapered tube following the frond arc (the rachis / leaf stem). */
-function rachisGeo(th0, k, len, r0, r1, { segments = 5, radial = 5 } = {}) {
+function rachisGeo(th0, k, len, r0, r1, { segments = 5, radial = 5, stage = 1 } = {}) {
   const stride = radial + 1;
   const pos = [];
   const nor = [];
@@ -480,7 +459,7 @@ function rachisGeo(th0, k, len, r0, r1, { segments = 5, radial = 5 } = {}) {
       const cz = Math.sin(a);
       pos.push(p.x + cx * r, p.y + cy * r, cz * r);
       nor.push(cx, cy, cz);
-      uv.push((j / radial) * (TAU * r) / 1.2, (t * len) / 1.2);
+      uv.push(...frondUV(stage, 0, t, j / radial));
     }
   }
   for (let i = 0; i < segments; i++) {
@@ -489,7 +468,7 @@ function rachisGeo(th0, k, len, r0, r1, { segments = 5, radial = 5 } = {}) {
       const a1 = a0 + 1;
       const b0 = a0 + stride;
       const b1 = b0 + 1;
-      idx.push(a0, b1, a1, a0, b0, b1);
+      idx.push(a0, a1, b1, a0, b1, b0);
     }
   }
   const geo = new THREE.BufferGeometry();
@@ -497,199 +476,150 @@ function rachisGeo(th0, k, len, r0, r1, { segments = 5, radial = 5 } = {}) {
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
-  geo.computeVertexNormals();
   return geo;
 }
 
-/**
- * The painted frond ribbon: a leaf-shaped card following the arc.
- * U runs along the frond, V across it — the legacy palm UV layout, so the
- * `tropicalFrond` texture paints its leaflet fan onto the card.
- */
-function frondCardGeo(th0, k, len, segs, rows) {
-  const stride = rows + 1;
-  const pos = [];
-  const nor = [];
-  const uv = [];
-  const idx = [];
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const p = arcPoint(th0, k, len, t);
-    const nx = -Math.sin(p.angle);
-    const ny = Math.cos(p.angle);
-    const wide = 0.16 + 0.7 * Math.pow(Math.sin(Math.PI * Math.min(1, t * 1.04)), 0.8) + 0.05 * (1 - t);
-    const bow = 0.05 + 0.05 * Math.sin(Math.PI * t);
-    for (let j = 0; j <= rows; j++) {
-      const s = j / rows - 0.5;
-      pos.push(p.x + nx * s * wide, p.y + ny * s * wide, bow * s * 2);
-      nor.push(0, 0, 1);
-      uv.push(0.04 + 0.92 * t, j / rows);
-    }
-  }
-  for (let i = 0; i < segs; i++) {
-    for (let j = 0; j < rows; j++) {
-      const a0 = i * stride + j;
-      const a1 = a0 + 1;
-      const b0 = a0 + stride;
-      const b1 = b0 + 1;
-      idx.push(a0, b0, a1, a1, b0, b1);
+/** Build both rows of pinnae on their rachis. Long, strongly curled blades
+ * get a second bend in close-up. Distant blades retain the same tapered ends. */
+function pinnateGeo(spec, rng, hi) {
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const center = new THREE.Vector3();
+  const tangent = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  const widthAxis = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const outer = new THREE.Vector3();
+  const edgeNormal = new THREE.Vector3();
+  const dry = spec.stage === 3;
+  const young = spec.stage === 0;
+  const stations = spec.stations;
+
+  for (let j = 0; j < stations; j++) {
+    for (const side of [-1, 1]) {
+      const first = young ? 0.035 : 0.065;
+      const t = first + (0.975 - first) * ((j + 0.27 + rng() * 0.44) / stations);
+      if (dry && rng() < 0.14) continue;
+      const p = arcPoint(spec.th0, spec.k, spec.len, t);
+      tangent.set(Math.cos(p.angle), Math.sin(p.angle), 0);
+      up.set(-tangent.y, tangent.x, 0);
+      const envelope = 0.14 + 0.86 * Math.sin(Math.PI * (0.08 + 0.91 * t)) ** 0.73;
+      const length = spec.leafLen * envelope * (0.83 + 0.32 * rng());
+      // New pinnae are still partly folded. Mature pairs open on either side
+      // and the older blades buckle downward under their own weight.
+      const spread = (dry ? 0.4 : young ? 0.66 : 0.91) * (0.82 + 0.32 * rng());
+      const sweep = (dry ? 0.16 : young ? 0.70 : 0.35) + 0.23 * t + 0.14 * rng();
+      const lift = (young ? 0.20 : 0.09) + rng() * 0.12;
+      const drop = (dry ? 0.94 : young ? 0.18 : spec.drop) + rng() * 0.32;
+      const width = spec.leafW * (hi ? 1 : 1.17) * (0.58 + envelope * 0.42) * (0.87 + rng() * 0.25);
+      const roll = spec.roll + (rng() - 0.5) * 0.85;
+      const stage = spec.stage === 2 && rng() < 0.09 ? 3 : spec.stage;
+      const strip = 1 + Math.floor(rng() * 3);
+      const firstVertex = positions.length / 3;
+      const bladePoint = (s, halfWidth) => {
+        // Sample the curved blade and its derivative. Both are in rachis local
+        // space so changing the crown angle keeps the pinnae attached.
+        center.set(p.x, p.y, 0)
+          .addScaledVector(tangent, length * (sweep * s + 0.11 * s * s))
+          .addScaledVector(up, length * lift * s);
+        center.z += side * length * spread * (s - 0.13 * s * s);
+        center.y -= length * drop * s * s;
+        axis.copy(tangent).multiplyScalar(sweep + 0.22 * s).addScaledVector(up, lift);
+        axis.z = side * spread * (1 - 0.26 * s);
+        axis.y -= 2 * drop * s;
+        axis.normalize();
+        widthAxis.copy(tangent).multiplyScalar(side);
+        widthAxis.addScaledVector(axis, -widthAxis.dot(axis)).normalize();
+        widthAxis.applyAxisAngle(axis, roll + side * (0.20 + 0.27 * s));
+        normal.crossVectors(axis, widthAxis).normalize();
+        if (halfWidth === 0) {
+          positions.push(center.x, center.y, center.z);
+          normals.push(normal.x, normal.y, normal.z);
+          uvs.push(...frondUV(stage, strip, s, 0.5));
+        } else {
+          for (const edge of [-1, 1]) {
+            outer.copy(center).addScaledVector(widthAxis, halfWidth * edge);
+            edgeNormal.copy(normal).addScaledVector(widthAxis, edge * 0.17).normalize();
+            positions.push(outer.x, outer.y, outer.z);
+            normals.push(edgeNormal.x, edgeNormal.y, edgeNormal.z);
+            uvs.push(...frondUV(stage, strip, s, (edge + 1) * 0.5));
+          }
+        }
+      };
+      if (hi && (length * drop > 0.45 || (young && length > 0.5))) {
+        bladePoint(0, 0);
+        bladePoint(0.27, width * 0.47);
+        bladePoint(0.65, width * 0.34);
+        bladePoint(1, 0);
+        indices.push(firstVertex, firstVertex + 1, firstVertex + 2,
+          firstVertex + 1, firstVertex + 3, firstVertex + 2,
+          firstVertex + 2, firstVertex + 3, firstVertex + 4,
+          firstVertex + 3, firstVertex + 5, firstVertex + 4);
+      } else {
+        bladePoint(0, 0);
+        bladePoint(0.39, width * 0.57);
+        bladePoint(1, 0);
+        indices.push(firstVertex, firstVertex + 1, firstVertex + 2,
+          firstVertex + 1, firstVertex + 3, firstVertex + 2);
+      }
     }
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
   return geo;
 }
 
-/**
- * Map a leaflet strip onto the opaque central rib band of the frond texture.
- * Same trick as `src/models/world/palm.js`'s ribBandUV: leaflet plates are drawn
- * over the painted rib so alpha-testing never eats them.
- */
-function leafletUV(geo, len, wid, u0, uSpan) {
-  const pos = geo.attributes.position;
-  const uv = geo.attributes.uv;
-  for (let i = 0; i < uv.count; i++) {
-    const u = u0 + (pos.getX(i) / len) * uSpan;
-    const t = Math.max(0, Math.min(1, (u * 256 - 10) / 238));
-    const v = 0.5 + 0.09375 * t * (1 - t) + (pos.getY(i) / wid) * 0.006;
-    uv.setXY(i, u, v);
-  }
-  uv.needsUpdate = true;
-  return geo;
-}
-
-/** Tapered, slightly arched leaflet blade in local XY (X = out along the leaflet). */
-function leafletGeo(len, wid, { segs = 2, droop = 0.2 } = {}) {
-  const pos = [];
-  const nor = [];
-  const uv = [];
-  const idx = [];
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const w = wid * (1 - t * t * 0.92);
-    const x = len * t;
-    const z = -droop * len * t * t;
-    pos.push(x, -w * 0.5, z, x, w * 0.5, z);
-    nor.push(0, 0, 1, 0, 0, 1);
-    uv.push(t, 0, t, 1);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a0 = i * 2;
-    idx.push(a0, a0 + 2, a0 + 1, a0 + 1, a0 + 2, a0 + 3);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return leafletUV(geo, len, wid, 0.06, 0.86);
-}
-
-/** Age order so the crown mixes young upright and old drooping fronds. */
 function frondSpecs(hi, variant) {
   const rng = makeRNG(variant.seed);
   const specs = [];
+  // A palm produces successive leaves in a spiral. Adjacent ages point in
+  // different directions and each older whorl falls a little lower.
   for (let i = 0; i < variant.fronds; i++) {
-    const age = FROND_ORDER[i % FROND_ORDER.length] / (FROND_ORDER.length - 1);
-    const yaw = ((i + 0.5) / variant.fronds) * TAU + (rng() - 0.5) * 0.14;
-    // young fronds stand up and reach short, old ones droop far over the beach
-    const riseTarget = 0.46 - 2.25 * age + (rng() - 0.5) * 0.06;
-    const reachTarget = (1.24 + 0.56 * Math.sin(Math.PI * (0.22 + 0.68 * (1 - age))) + (rng() - 0.5) * 0.08) * variant.frondReach;
-    const k = (0.78 + 0.9 * age + (rng() - 0.5) * 0.1) * variant.frondK;
-    const chord = Math.hypot(riseTarget, reachTarget);
-    const m = Math.atan2(riseTarget, reachTarget);
-    const radius = chord / (2 * Math.sin(k / 2));
-    const len = radius * k;
-    const th0 = m + k / 2;
+    const age = i / (variant.fronds - 1);
+    const yaw = i * 2.39996 + (rng() - 0.5) * 0.3;
+    const rise = 0.93 - 2.62 * age + (rng() - 0.5) * 0.30;
+    const reach = (1.48 + 0.68 * Math.sin(Math.PI * (0.08 + age * 0.83)) + rng() * 0.22) * variant.frondReach;
+    const k = (0.77 + 1.08 * age + rng() * 0.23) * variant.frondK;
     specs.push({
-      yaw,
-      th0,
-      k,
-      len,
-      age,
-      // finer pinnate fronds: more leaflet stations + a tip fan (critic P1 c07-sun)
-      cardSegs: hi ? 9 : 7,
-      cardRows: 2,
-      stations: hi ? 9 : 7,
-      leafLen: 0.5,
-      leafW: 0.05,
-      leafSegs: hi ? 2 : 1,
+      yaw, k, th0: Math.atan2(rise, reach) + k * 0.5,
+      len: Math.hypot(rise, reach) * k / (2 * Math.sin(k * 0.5)),
+      stage: age < 0.09 ? 0 : age < 0.77 ? 1 : 2,
+      roll: (rng() - 0.5) * 1.05, drop: 0.26 + 0.43 * rng() + age * 0.22,
+      stations: hi ? 28 : 17,
+      leafLen: 0.60 + 0.12 * rng(), leafW: 0.050 + 0.012 * rng(),
     });
   }
-  // young central flush: short upright fronds + a spiky heart fill the crown core so the
-  // palm does not read as a handful of big paddles on a pole
-  const young = hi ? 4 : 3;
-  for (let i = 0; i < young; i++) {
-    const yaw = (i / young) * TAU + 0.4 + (rng() - 0.5) * 0.3;
-    const th0 = 1.16 - i * 0.07;
-    const k = 1.1 - i * 0.08;
-    const radius = 0.5 + rng() * 0.22;
-    const len = radius * k;
+  for (let i = 0; i < 3; i++) {
     specs.push({
-      yaw, th0, k, len, age: -0.25,
-      cardSegs: hi ? 5 : 4, cardRows: 2,
-      stations: hi ? 5 : 4, leafLen: 0.34, leafW: 0.042, leafSegs: 1,
+      yaw: 0.5 + i * 2.39996, th0: 1.34 - i * 0.12, k: 0.36 + i * 0.16,
+      len: 1.21 + rng() * 0.16, stage: 0, roll: (rng() - 0.5) * 0.7,
+      stations: hi ? 19 : 12, leafLen: 0.29 + i * 0.085, leafW: 0.039,
+    });
+  }
+  for (let i = 0; i < variant.dead + (hi ? 1 : 0); i++) {
+    specs.push({
+      yaw: 0.9 + i * 2.39996 + rng() * 0.35, th0: -0.28 - i * 0.05,
+      k: 1.22 + rng() * 0.4, len: 1.75 + rng() * 0.27, stage: 3,
+      roll: (rng() - 0.5) * 0.62, stations: hi ? 23 : 13,
+      leafLen: 0.50, leafW: 0.029, baseY: -0.20 - i * 0.055,
     });
   }
   return specs;
 }
 
-/** One frond: rachis + painted card + two rows of geometric leaflets. */
-function addFrond(wood, fronds, spec, rng, variant) {
-  const { yaw, th0, k, len } = spec;
-  const base = frondMatrix(yaw, variant.crownTilt);
-  pushGeo(wood, rachisGeo(th0, k, len, 0.034, 0.007, { segments: 4, radial: 4 }), base);
-  pushGeo(fronds, frondCardGeo(th0, k, len, spec.cardSegs, spec.cardRows), base);
-  const B = new THREE.Vector3(0, 0, 1);
-  const stations = spec.stations;
-  for (let j = 0; j < stations; j++) {
-    const t = 0.1 + (j / (stations - 1)) * 0.86;
-    const p = arcPoint(th0, k, len, t);
-    const T = new THREE.Vector3(Math.cos(p.angle), Math.sin(p.angle), 0);
-    const N = new THREE.Vector3(-Math.sin(p.angle), Math.cos(p.angle), 0);
-    const scale = 0.46 + 0.64 * Math.sin(Math.PI * Math.min(1, t + 0.06));
-    for (const side of [-1, 1]) {
-      const llen = spec.leafLen * scale * (0.88 + rng() * 0.24);
-      const d = N.clone()
-        .multiplyScalar(side * (0.86 + rng() * 0.12))
-        .addScaledVector(T, 0.46 + rng() * 0.16) // more forward sweep = feather, not urchin
-        .addScaledVector(B, side * (0.05 + (j % 2) * 0.05));
-      d.y -= 0.52 + rng() * 0.12; // leaflets hang below the frond plane
-      d.normalize();
-      const wAxis = new THREE.Vector3().crossVectors(B, d).normalize();
-      const nAxis = new THREE.Vector3().crossVectors(d, wAxis).normalize();
-      const partM = new THREE.Matrix4().makeBasis(d, wAxis, nAxis);
-      partM.multiply(new THREE.Matrix4().makeRotationX((rng() - 0.5) * 0.4));
-      const off = llen * 0.42;
-      partM.setPosition(p.x + d.x * off, p.y + d.y * off, d.z * off);
-      pushGeo(
-        fronds,
-        leafletGeo(llen * 0.82, spec.leafW * (0.88 + rng() * 0.34), { segs: spec.leafSegs, droop: 0.2 }),
-        base.clone().multiply(partM)
-      );
-    }
-  }
-  // tip fan: three short leaflets at the very end of the rachis keep the silhouette frayed
-  const tip = arcPoint(th0, k, len, 0.99);
-  for (let side = -1; side <= 1; side++) {
-    const llen = spec.leafLen * 0.5;
-    const d = new THREE.Vector3(Math.cos(tip.angle), Math.sin(tip.angle), 0)
-      .multiplyScalar(0.7)
-      .addScaledVector(new THREE.Vector3(0, 0, 1), side * 0.55)
-      .normalize();
-    d.y -= 0.4;
-    d.normalize();
-    const wAxis = new THREE.Vector3().crossVectors(B, d).normalize();
-    const nAxis = new THREE.Vector3().crossVectors(d, wAxis).normalize();
-    const partM = new THREE.Matrix4().makeBasis(d, wAxis, nAxis);
-    partM.setPosition(tip.x, tip.y, 0);
-    pushGeo(fronds, leafletGeo(llen, spec.leafW * 0.9, { segs: 1, droop: 0.2 }), base.clone().multiply(partM));
-  }
+function addFrond(fronds, spec, rng, variant, hi) {
+  const base = frondMatrix(spec.yaw, variant.crownTilt);
+  base.elements[13] += spec.baseY ?? 0;
+  const stem = rachisGeo(spec.th0, spec.k, spec.len, 0.022, 0.003,
+    { segments: hi ? 6 : 5, radial: 3, stage: spec.stage });
+  pushGeo(fronds, stem, base);
+  pushGeo(fronds, pinnateGeo(spec, rng, hi), base);
 }
 
 // ---------------------------------------------------------------------------
@@ -706,29 +636,28 @@ function palmGeometry(hi, variant) {
   // which can be well below the authored y); the stage hero must stay at exactly y = 0
   const buried = hi ? 0 : BURIED;
   pushGeo(wood, trunkGeo(hi, variant, buried));
-  const trunkVerts = wood[0].attributes.position.count;
   addBoots(wood, rng, variant);
   addBaseRoots(wood, rng, variant, buried);
   addCollar(wood, rng, variant);
+  // Desiccated petiole bases under the crown retain their dark coir. The
+  // exposed roots also carry more soil pigment than the sun-bleached shaft.
+  for (const part of wood.slice(1)) {
+    const pos = part.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const coir = smoothstep(TRUNK_H - 1.0, TRUNK_H - 0.4, pos.getY(i));
+      const fibres = 0.91 + 0.09 * Math.sin(pos.getX(i) * 55 + pos.getZ(i) * 41);
+      colors[i * 3] = fibres * (0.52 - 0.23 * coir);
+      colors[i * 3 + 1] = fibres * (0.43 - 0.25 * coir);
+      colors[i * 3 + 2] = fibres * (0.35 - 0.25 * coir);
+    }
+    part.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
   addCoconuts(nuts, rng, variant);
 
-  for (const spec of frondSpecs(hi, variant)) addFrond(wood, fronds, spec, rng, variant);
+  for (const spec of frondSpecs(hi, variant)) addFrond(fronds, spec, rng, variant, hi);
 
-  // dead fronds still hanging off the trunk, collapsed against it
-  const deadCount = hi ? variant.dead + 1 : variant.dead;
-  for (let i = 0; i < deadCount; i++) {
-    const yaw = 2.2 + i * 0.9;
-    const th0 = -0.34 - i * 0.12;
-    const k = 1.5;
-    const len = 1.5 - i * 0.18;
-    const base = frondMatrix(yaw, 0).multiply(new THREE.Matrix4().makeTranslation(0, -0.55 - i * 0.1, 0));
-    pushGeo(wood, rachisGeo(th0, k, len, 0.026, 0.005, { segments: 3, radial: 3 }), base);
-    pushGeo(fronds, frondCardGeo(th0, k, len, hi ? 7 : 4, 2), base);
-  }
-
-  // leaf-scar AO: darken the underside of every scar lip (build-time vertex colour)
   const bark = mergeList(wood);
-  tintScarUnderside(bark, trunkVerts, variant);
   bakeVertexAO(bark, { ground: 4.2, floor: 0.94, noise: 0.03, seed: 21 });
   const coco = bakeVertexAO(mergeList(nuts), { ground: 5.0, floor: 0.82, noise: 0.06, seed: 23 });
   const frond = mergeList(fronds);
@@ -749,33 +678,6 @@ function palmGeometry(hi, variant) {
   return { bark, coco, frond };
 }
 
-/**
- * Paint the groove right above each scar lip darker (it is a geometric notch, but a
- * little baked contact shadow is what makes the rings read at 10 m).
- */
-function tintScarUnderside(geo, trunkVerts, variant) {
-  const color = geo.attributes.color;
-  if (!color) return geo;
-  const pos = geo.attributes.position;
-  const gap = variant.bandGap;
-  for (let i = 0; i < trunkVerts; i++) {
-    const y = pos.getY(i);
-    const phase = (((y - 0.02) % gap) + gap) % gap / gap;
-    let f = 1;
-    if (phase < 0.12) f = 0.93; // tucked groove above the previous lip
-    else if (phase < 0.3) f = 0.98;
-    if (f !== 1) {
-      color.setXYZ(
-        i,
-        Math.min(1.2, color.getX(i) * f),
-        Math.min(1.2, color.getY(i) * f),
-        Math.min(1.2, color.getZ(i) * f)
-      );
-    }
-  }
-  color.needsUpdate = true;
-  return geo;
-}
 
 // ---------------------------------------------------------------------------
 // instancing
@@ -811,8 +713,8 @@ function buildCoconutPalms(ctx, preview) {
     const woodOpts = { seed: 47 + v * 17, castShadow: true };
     // the lowest tier drops the frond shadow map (matches the jungle-tree leaf policy)
     const frondOpts = { seed: 61 + v * 19, castShadow: quality !== 'lowest' };
-    if (geo.bark) makeInstanced(ctx, geo.bark, M.barkTropLight || M.barkTrop, bucket, `${name}-trunk`, 'wood', woodOpts);
-    if (geo.coco) makeInstanced(ctx, geo.coco, M.barkMoss, bucket, `${name}-nuts`, 'wood', woodOpts);
+    if (geo.bark) makeInstanced(ctx, geo.bark, M.coconutBark ?? M.barkTrop, bucket, `${name}-trunk`, 'wood', woodOpts);
+    if (geo.coco) makeInstanced(ctx, geo.coco, M.coconutHusk, bucket, `${name}-nuts`, 'wood', woodOpts);
     if (geo.frond) makeInstanced(ctx, geo.frond, M.frondLush, bucket, `${name}-fronds`, 'fabric', frondOpts);
   }
 }

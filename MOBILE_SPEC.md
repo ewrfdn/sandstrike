@@ -207,7 +207,7 @@ from the `weapon:slots` bus event and highlights the active cell.
 - Orientation/resize: re-run `onResize()` on `orientationchange` (250 ms delay) and on
   `visualViewport` resize; keep `renderer.setSize(w, h, false)` + `postfx.setSize`.
 - Adaptive resolution on touch devices only (small pixel-ratio steps between 0.72 and the
-  quality cap) — no behavior change on desktop.
+  player-selected render resolution) — no behavior change on desktop.
 - Prevent iOS long-press callout / double-tap zoom: `contextmenu` preventDefault when touch mode,
   `gesturestart` preventDefault.
 - Dev hooks: `window.__sandstrike.touch = touch`.

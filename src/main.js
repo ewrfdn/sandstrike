@@ -11,11 +11,23 @@ import {
 } from './config/index.js';
 import * as Progress from './save.js';
 import { bus, emit, on } from './bus.js';
+import { FrameLimiter } from './core/index.js';
 import { Effects } from './effects.js';
 import { EnemyManager } from './enemies.js';
 import { WeaponSystem } from './weapons.js';
 import { Player } from './player.js';
-import { PostFX } from './postfx.js';
+import {
+  LOOK,
+  configureRendererLook,
+  createGameLook,
+  polishSceneForGameLook,
+  resolutionPixelRatio,
+} from './render/look.js';
+import {
+  normalizeAntialiasing,
+  normalizeResolution,
+  resolveVideoSettings,
+} from './config/video.js';
 import { UI } from './ui/index.js';
 import { GameAudio } from './audio.js';
 import { TouchControls, detectTouchMode } from './touch.js';
@@ -43,7 +55,9 @@ if (touchMode) document.documentElement.classList.add('is-touch');
 // ---------------------------------------------------------------------------
 /** Render-quality tiers, cheapest first. Keep in sync with src/ui.js QUALITIES. */
 const QUALITY_IDS = ['lowest', 'low', 'medium', 'high', 'ultra'];
-const DEFAULT_SETTINGS = { sensitivity: 1.0, volume: 0.8, quality: 'high', muted: false, vibrate: true };
+// Resolution + per-effect switches are resolved by the shared video contract
+// (src/config/video.js); quality only supplies their migrated defaults.
+const DEFAULT_SETTINGS = { sensitivity: 1.0, volume: 0.8, grain: 1.0, quality: 'high', muted: false, vibrate: true };
 function loadSettings() {
   let stored = false;
   try {
@@ -56,12 +70,39 @@ function loadSettings() {
   }
 }
 const settings = loadSettings();
+const frameLimiter = new FrameLimiter(settings.frameRateLimit);
+settings.frameRateLimit = frameLimiter.limit;
 // Touch devices boot at medium quality: full DPR + high/ultra post FX is the
 // main mobile frame-time risk. An explicit ?quality= or a previously saved
 // choice by the player still wins (only first-touch-device visits are forced).
 if (touchMode && !params.has('quality') && !settings.__stored) settings.quality = 'medium';
 if (QUALITY_IDS.includes(params.get('quality'))) settings.quality = params.get('quality');
 let currentQuality = QUALITY_IDS.includes(settings.quality) ? settings.quality : 'high';
+
+// Decouple resolution and every effect switch from the quality tier. The first
+// boot (or an old save) inherits a tier bundle once; afterwards the player's
+// choices persist across quality changes.
+Object.assign(settings, resolveVideoSettings(settings, {
+  quality: currentQuality,
+  touch: touchMode,
+  dpr: window.devicePixelRatio || 1,
+}));
+delete settings.taa; // The legacy flag has been migrated into antialiasing.
+// Optional QA deep link: ?resolution=0.75 (or 75).
+const resolutionParam = params.get('resolution') ?? params.get('res');
+if (resolutionParam !== null && resolutionParam !== '') {
+  const rawResolution = Number(resolutionParam);
+  const requestedResolution = normalizeResolution(rawResolution)
+    ?? normalizeResolution(rawResolution / 100);
+  if (requestedResolution !== null) settings.resolution = requestedResolution;
+}
+// QA switch for the ambient-occlusion post pass: `?ao=0` / `?ao=1` forces AO for
+// the whole session (not persisted). While the param is present SYSTEM CONFIG
+// emits are ignored for AO, so an unrelated settings change cannot flip it back;
+// `__sandstrike.setAmbientOcclusion()` still wins (it calls PostFX directly).
+const aoParam = params.get('ao');
+const aoBootOverride = aoParam === '0' || aoParam === '1' ? aoParam === '1' : null;
+if (aoBootOverride !== null) settings.ao = aoBootOverride;
 
 // ---------------------------------------------------------------------------
 // Campaign progression (src/save.js) — one save slot per configured stage.
@@ -88,42 +129,29 @@ let stageEndRecorded = false;
 // ---------------------------------------------------------------------------
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    powerPreference: 'high-performance',
-    stencil: false,
-    alpha: false,
-  });
+  // Renderer flags are part of the shared look contract (src/render/look.js): the
+  // dev tools construct their renderer with the exact same options.
+  // The game's AA modes all operate in the post stack. The default framebuffer
+  // cannot change its sample count after context creation.
+  renderer = new THREE.WebGLRenderer({ canvas, ...LOOK.rendererOptions, antialias: false });
 } catch (error) {
   showFatal('无法初始化 WebGL2。请使用最新版 Chrome/Edge 并开启硬件加速。', error);
   throw error;
 }
-// Per-tier internal render scale. Tier LOWEST/LOW render below native on DPR-1
-// displays (the canvas is CSS-upscaled), HIGH/ULTRA supersample on HiDPI.
-const PIXEL_CAP_DESKTOP = { lowest: 0.55, low: 0.75, medium: 1.0, high: 1.65, ultra: 2.0 };
-// Mobile render-scale caps: a phone at DPR 3 must not try to shade 2-3x screens.
-const PIXEL_CAP_TOUCH = { lowest: 0.6, low: 0.8, medium: 1.0, high: 1.25, ultra: 1.5 };
-/** Adaptive render scale (touch only): 1 = full quality cap, floor keeps the image readable. */
+// Internal render scale is the player's RESOLUTION setting (0.5-2.0× the CSS
+// viewport); quality no longer appears in this calculation. Touch devices keep
+// their adaptive scale on top, bounded by the render-scale ladder.
+/** Adaptive render scale (touch only): 1 = selected resolution, floor keeps the image readable. */
 let adaptiveScale = 1;
 const ADAPTIVE_MIN = 0.72;
-/** Absolute pixel-ratio floor so the cheapest tier still renders (and stays readable). */
-const PIXEL_RATIO_FLOOR = 0.5;
-function basePixelRatio(q) {
-  const caps = touchMode ? PIXEL_CAP_TOUCH : PIXEL_CAP_DESKTOP;
-  return Math.min(window.devicePixelRatio || 1, caps[q] ?? 1.0);
+function effectivePixelRatio() {
+  return resolutionPixelRatio(settings.resolution, { scale: adaptiveScale });
 }
-function effectivePixelRatio(q) {
-  return Math.max(PIXEL_RATIO_FLOOR, basePixelRatio(q) * adaptiveScale);
-}
-renderer.setPixelRatio(touchMode ? effectivePixelRatio(currentQuality) : basePixelRatio(currentQuality));
+renderer.setPixelRatio(effectivePixelRatio());
 renderer.setSize(window.innerWidth, window.innerHeight, false);
-// LOWEST skips the entire shadow pass; every other tier keeps the soft shadows.
-renderer.shadowMap.enabled = currentQuality !== 'lowest';
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
+// Colour pipeline + shadow budget: one call, shared with the dev-tools stages.
+// Shadows are an explicit switch, independent of the quality tier.
+configureRendererLook(renderer, { quality: currentQuality, shadows: settings.shadows !== false });
 renderer.info.autoReset = true;
 canvas.style.width = '100%';
 canvas.style.height = '100%';
@@ -144,7 +172,7 @@ camera.rotation.order = 'YXZ';
 const audio = new GameAudio();
 let ui;
 try {
-  ui = new UI({ audio, quality: currentQuality });
+  ui = new UI({ audio, quality: currentQuality, touch: touchMode, resolution: settings.resolution });
 } catch (error) {
   console.error('UI failed to construct', error);
   ui = null;
@@ -187,6 +215,7 @@ let ignoreResumeUntil = 0;
 let resumeRetryTimer = 0;
 let statsAccumulator = 0;
 let lastFrame = performance.now();
+let lastInputFrame = lastFrame;
 let lowHealth = 0;
 let menuAngle = 2.4;
 let deathStartRoll = 0;
@@ -274,6 +303,9 @@ on('ui:resume', () => {
 on('ui:pause', () => pauseGame('ui'));
 on('ui:menu', () => goMenu());
 on('ui:settings', (detail = {}) => {
+  if (Number.isFinite(detail.frameRateLimit) && detail.frameRateLimit !== settings.frameRateLimit) {
+    applyFrameRateLimit(detail.frameRateLimit);
+  }
   if (Number.isFinite(detail.sensitivity) && player) {
     settings.sensitivity = THREE.MathUtils.clamp(detail.sensitivity, 0.25, 3.0);
     player.setSensitivity(CONFIG.player.mouseSensitivity * settings.sensitivity);
@@ -282,6 +314,58 @@ on('ui:settings', (detail = {}) => {
   if (typeof detail.vibrate === 'boolean') {
     settings.vibrate = detail.vibrate;
     gamepad?.setVibrationEnabled?.(detail.vibrate);
+  }
+  // Render resolution is independent from quality: changing it only re-sizes
+  // the internal framebuffer and never touches the post-FX tier.
+  if (Number.isFinite(detail.resolution) && detail.resolution !== settings.resolution) {
+    applyResolution(detail.resolution);
+  }
+  // Shadows own the whole shadow pass; quality only changes the map budget.
+  if (typeof detail.shadows === 'boolean' && detail.shadows !== settings.shadows) {
+    applyShadows(detail.shadows);
+  }
+  // Individual post-effect switches. Quality never flips these.
+  if (typeof detail.bloom === 'boolean' && detail.bloom !== settings.bloom) {
+    settings.bloom = detail.bloom;
+    postfx?.setBloom?.(detail.bloom);
+  }
+  if (typeof detail.rays === 'boolean' && detail.rays !== settings.rays) {
+    settings.rays = detail.rays;
+    postfx?.setSunShafts?.(detail.rays);
+  }
+  if (typeof detail.ssr === 'boolean' && detail.ssr !== settings.ssr) {
+    settings.ssr = detail.ssr;
+    postfx?.setScreenSpaceReflections?.(detail.ssr);
+  }
+  if (typeof detail.ssgi === 'boolean' && detail.ssgi !== settings.ssgi) {
+    settings.ssgi = detail.ssgi;
+    postfx?.setScreenSpaceGI?.(detail.ssgi);
+  }
+  if (typeof detail.vignette === 'boolean' && detail.vignette !== settings.vignette) {
+    settings.vignette = detail.vignette;
+    postfx?.setVignette?.(detail.vignette);
+  }
+  if (typeof detail.aberration === 'boolean' && detail.aberration !== settings.aberration) {
+    settings.aberration = detail.aberration;
+    postfx?.setChromaticAberration?.(detail.aberration);
+  }
+  // Ambient occlusion preference from SYSTEM CONFIG; PostFX decides whether this
+  // device can actually render it. Ignored while `?ao=` pins it.
+  if (typeof detail.ao === 'boolean' && aoBootOverride === null && detail.ao !== settings.ao) {
+    settings.ao = detail.ao;
+    postfx?.setAmbientOcclusion?.(detail.ao);
+  }
+  applyAntialiasing(detail.antialiasing);
+  // Film-grain switch and intensity are separate so the slider keeps its value
+  // while the effect is off.
+  if (typeof detail.grainOn === 'boolean' && detail.grainOn !== settings.grainOn) {
+    settings.grainOn = detail.grainOn;
+    postfx?.setFilmGrainEnabled?.(detail.grainOn);
+  }
+  // Film-grain factor from SYSTEM CONFIG (0..2 × the active tier's default).
+  if (Number.isFinite(detail.grain)) {
+    settings.grain = THREE.MathUtils.clamp(detail.grain, 0, 2);
+    postfx?.setGrain?.(settings.grain);
   }
   const rawVolume = Number.isFinite(detail.volumeRaw) ? detail.volumeRaw : detail.volume;
   if (Number.isFinite(rawVolume)) {
@@ -383,6 +467,9 @@ on('fx:shake', (detail = {}) => {
 on('fx:hitflash', (detail = {}) => {
   postfx?.setDamage?.(detail.strength ?? 0.35);
 });
+on('fx:nukeflash', (detail = {}) => {
+  postfx?.setNukeFlash?.(detail.strength ?? 0.85);
+});
 on('combat:all-waves-cleared', () => handleVictory());
 // compatibility if an older EnemyManager build still emits game:victory
 on('game:victory', () => handleVictory());
@@ -407,6 +494,7 @@ document.addEventListener('pointerlockerror', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && game.state === 'playing') pauseGame('visibility');
+  if (!document.hidden) frameLimiter.reset();
 });
 // Mobile housekeeping: iOS long-press callouts, pinch-zoom and double-tap zoom
 // would otherwise fight the touch control layer.
@@ -546,7 +634,11 @@ function startStage(stageId, difficultyId, runState) {
   player.applyArmorBonus?.(stageRunState.player.armorBonus, CONFIG.player.maxArmor);
   player.applyMaxHealthBonus?.(stageRunState.player.healthBonus, CONFIG.player.maxHealth);
   player.setDamageReduction?.(stageRunState.player.damageReduction);
-  const hasCarry = (stageRunState.weapons.owned || []).length > 1
+  const perWeapon = stageRunState.weapons.perWeapon || {};
+  const hasWeaponUpgrades = Object.values(perWeapon).some(
+    (entry) => entry && ((entry.magExtension || 0) > 0 || (entry.damageMultiplier || 1) > 1 || (entry.reloadSpeedMul || 1) < 1),
+  );
+  const hasCarry = hasWeaponUpgrades
     || (stageRunState.player.armorBonus || 0) > 0
     || (stageRunState.player.healthBonus || 0) > 0
     || (stageRunState.player.damageReduction || 0) > 0;
@@ -740,6 +832,8 @@ function buildStats() {
     weaponType: w.weaponType || 'vxr7',
     weaponMode: w.weaponMode || 'auto',
     weaponShort: w.short || 'VXR-7',
+    disposable: !!w.disposable,
+    spin: w.spin ?? 0,
     slotIndex: w.slotIndex ?? 0,
     ads: !!w.ads,
     sprinting: !!player?.sprinting,
@@ -763,20 +857,55 @@ function applyQuality(quality) {
   currentQuality = quality;
   game.quality = quality;
   settings.quality = quality;
-  // A manual quality change restarts adaptive scaling from the new cap.
-  adaptiveScale = 1;
-  // LOWEST skips the whole shadow pass — the biggest single win on weak GPUs.
-  // Switching back up re-enables it and lets the world rebuild its shadow map.
-  const shadows = quality !== 'lowest';
-  if (renderer.shadowMap.enabled !== shadows) {
-    renderer.shadowMap.enabled = shadows;
-    if (shadows) renderer.shadowMap.needsUpdate = true;
-  }
+  // Quality only changes effect budgets / shadow-map size. Resolution and the
+  // per-effect switches stay exactly where the player put them.
+  configureRendererLook(renderer, { quality, shadows: settings.shadows !== false });
   postfx?.setQuality?.(quality);
   applyViewportSize();
   effects?.setQuality?.(quality);
   world?.setQuality?.(quality);
   enemies?.setQuality?.(quality);
+  requestShadowUpdate();
+}
+
+/** Player-selected internal resolution (independent of the quality tier). */
+function applyResolution(resolution) {
+  const value = normalizeResolution(resolution);
+  if (value === null) return;
+  settings.resolution = value;
+  // A manual resolution change restarts adaptive scaling from the new target.
+  adaptiveScale = 1;
+  applyViewportSize();
+}
+
+function applyAntialiasing(mode) {
+  const value = normalizeAntialiasing(mode);
+  if (value === null || value === settings.antialiasing) return settings.antialiasing;
+  settings.antialiasing = value;
+  postfx?.setAntialiasing(value);
+  overlayRedrawPending = true;
+  return value;
+}
+
+/**
+ * Static-sun shadow pacing: the sun light never moves, and 99% of the world is
+ * static architecture/terrain. Re-rasterising a 4096x4096 shadow map at ~22 Hz
+ * during combat (and slower in menus) keeps moving robot / foliage shadows
+ * smooth while avoiding 10-13 ms/frame of redundant 16.7M-texel shadow draws.
+ */
+let shadowRefreshAccum = 1;
+function requestShadowUpdate() {
+  shadowRefreshAccum = 1;
+  if (renderer?.shadowMap?.enabled) renderer.shadowMap.needsUpdate = true;
+}
+
+/** Dynamic shadow switch (independent of the quality tier's map budget). */
+function applyShadows(enabled) {
+  settings.shadows = enabled !== false;
+  configureRendererLook(renderer, { quality: currentQuality, shadows: settings.shadows });
+  // A rebuilt sun shadow map may be stale from the last disabled frame.
+  if (settings.shadows) requestShadowUpdate();
+  return settings.shadows;
 }
 
 // ---------------------------------------------------------------------------
@@ -787,13 +916,13 @@ let lastViewportHeight = 0;
 /** Set by anything that invalidates the held canvas (resize / quality change). */
 let overlayRedrawPending = true;
 
-/** Single source of truth for renderer size + pixel ratio (quality cap × adaptive scale). */
+/** Single source of truth for renderer size + pixel ratio (resolution × adaptive scale). */
 function applyViewportSize() {
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(effectivePixelRatio(currentQuality));
+  renderer.setPixelRatio(effectivePixelRatio());
   renderer.setSize(width, height, false);
   postfx?.setSize(width, height);
   weapon?.setAspect?.(camera.aspect);
@@ -813,6 +942,18 @@ function setAdaptiveScale(value) {
 }
 
 const perfMonitor = { time: 0, frames: 0, settleUntil: 0 };
+
+function applyFrameRateLimit(value) {
+  const previousLimit = frameLimiter.limit;
+  settings.frameRateLimit = frameLimiter.setLimit(value);
+  if (previousLimit !== frameLimiter.limit) {
+    perfMonitor.time = 0;
+    perfMonitor.frames = 0;
+    perfMonitor.settleUntil = performance.now() + 900;
+  }
+  return settings.frameRateLimit;
+}
+
 function trackPerformance(rawDt) {
   if (!touchMode || game.state !== 'playing') return;
   if (!(rawDt > 0) || rawDt > 0.5) return; // ignore tab-outs / long hitches
@@ -825,9 +966,11 @@ function trackPerformance(rawDt) {
   perfMonitor.time = 0;
   perfMonitor.frames = 0;
   perfMonitor.settleUntil = now + 900;
-  if (average > 0.026 && adaptiveScale > ADAPTIVE_MIN + 0.001) {
+  // Intentional pacing at 30 FPS should be healthy at about 33 ms per frame.
+  const cappedFrameTime = frameLimiter.intervalMs / 1000;
+  if (average > Math.max(0.026, cappedFrameTime * 1.25) && adaptiveScale > ADAPTIVE_MIN + 0.001) {
     setAdaptiveScale(adaptiveScale - 0.1);
-  } else if (average < 0.0175 && adaptiveScale < 0.999) {
+  } else if (average < Math.max(0.0175, cappedFrameTime * 1.08) && adaptiveScale < 0.999) {
     setAdaptiveScale(adaptiveScale + 0.06);
   }
 }
@@ -880,9 +1023,16 @@ function canvasHeldForOverlay() {
 
 function animate(now) {
   requestAnimationFrame(animate);
-  if (!loaded) {
-    return;
+  if (!loaded) return;
+
+  // Keep polling input at display cadence, including when a render is skipped.
+  if (gamepad && !renderDebug.frozen) {
+    const inputDt = Math.min(0.05, Math.max(0, (now - lastInputFrame) / 1000));
+    try { gamepad.update(inputDt); } catch (error) { console.error('Controller update error', error); }
   }
+  lastInputFrame = now;
+  if (!frameLimiter.shouldRun(now)) return;
+
   if (renderDebug.frozen) {
     // QA / photo mode: keep presenting the current frame without advancing
     // the simulation (transient VFX would otherwise smear across captures).
@@ -891,9 +1041,13 @@ function animate(now) {
       try {
         renderer.setRenderTarget(null);
         renderer.render(scene, camera);
+        ui?.sampleFrame(now);
       } catch (error) { console.error('QA raw render error', error); }
     } else {
-      try { postfx.render(0.016); } catch (error) { console.error('PostFX render error', error); }
+      try {
+        postfx.render(0.016);
+        ui?.sampleFrame(now);
+      } catch (error) { console.error('PostFX render error', error); }
       try { weapon.render(renderer); renderDebug.weaponRenders++; } catch (error) { renderDebug.errors.push(String(error)); }
     }
     renderDebug.frames++;
@@ -908,17 +1062,16 @@ function animate(now) {
   // resumes exactly where it stopped when the overlay closes.
   const holdCanvas = canvasHeldForOverlay() && !overlayRedrawPending;
   overlayRedrawPending = false;
-  if (!holdCanvas) game.elapsed += dt;
-  trackPerformance(rawDt);
+  if (!holdCanvas) {
+    game.elapsed += dt;
+    trackPerformance(rawDt);
+  }
 
   try {
     if (!holdCanvas) {
-      world.update?.(dt, game.elapsed);
+      world.update?.(dt, game.elapsed, camera);
       effects.update?.(dt, game.elapsed);
     }
-    // Controller polling + menu focus navigation runs in every UI state.
-    gamepad?.update?.(dt);
-
     if (game.state === 'playing') {
       game.playTime += dt;
       player.update(dt);
@@ -943,14 +1096,27 @@ function animate(now) {
     camera.getWorldPosition(listenerPos);
     camera.getWorldDirection(listenerForward);
     audio.update?.(dt, { position: listenerPos, forward: listenerForward });
-    if (!holdCanvas) postfx.update(dt);
   } catch (error) {
     console.error('Frame update error', error);
   }
 
   if (!holdCanvas) {
+    if (renderer.shadowMap.enabled && !world?.debug?.ctx?.cascades) {
+      if (renderer.shadowMap.autoUpdate) renderer.shadowMap.autoUpdate = false;
+      shadowRefreshAccum += dt;
+      const isIsland = world?.style === 'island';
+      const hasEnemies = (enemies?.state?.alive ?? 0) > 0;
+      const shadowCadence = game.state === 'playing'
+        ? (hasEnemies || isIsland ? 0.032 : 0.25)
+        : (isIsland ? 0.12 : 0.5);
+      if (shadowRefreshAccum >= shadowCadence) {
+        shadowRefreshAccum = 0;
+        renderer.shadowMap.needsUpdate = true;
+      }
+    }
     try {
       postfx.render(dt);
+      ui?.sampleFrame(now);
     } catch (error) {
       console.error('PostFX render error', error);
     }
@@ -1026,26 +1192,13 @@ async function boot() {
   } catch (error) {
     console.warn('[SANDSTRIKE audio] world style switch skipped', error);
   }
-  // Integration polish: the close-up sand normal tiling reads as corduroy at
-  // grazing angles; soften it hard while keeping the fine wind texture.
-  try {
-    scene.traverse((object) => {
-      const materials = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
-      for (const material of materials) {
-        if (!material?.normalMap || !material.name) continue;
-        if (/^sand(Dune|Dark)?$/.test(material.name) && material.normalScale) {
-          material.normalScale.setScalar(0.06);
-          material.needsUpdate = true;
-        }
-      }
-    });
-  } catch (error) {
-    console.warn('sand material polish skipped', error);
-  }
+  // Material polish shared with the dev tools: the editor's ground highlights must
+  // match the game's normal-map response, not just its lights.
+  polishSceneForGameLook(scene);
   emit('loading:progress', { progress: 0.62, label: '预热光追材质' });
   await nextFrame();
 
-  effects = new Effects(scene, camera, { quality: currentQuality });
+  effects = new Effects(scene, camera, { quality: currentQuality, world });
   player = new Player({ camera, canvas, world, audio });
   if (params.get('dev') === '1') player.allowUnlockedLook = false;
   emit('loading:progress', { progress: 0.7, label: '部署敌方机械单位' });
@@ -1093,7 +1246,22 @@ async function boot() {
   emit('loading:progress', { progress: 0.9, label: '编译电影级后期管线' });
   await nextFrame();
 
-  postfx = new PostFX(renderer, scene, camera, { quality: currentQuality });
+  // Same factory the dev tools use: identical pass order and quality budget.
+  // Resolution / effect switches are passed explicitly because they are now
+  // independent from the quality tier. The held weapon is composited inside the
+  // HDR chain.
+  postfx = createGameLook(renderer, scene, camera, {
+    quality: currentQuality,
+    viewModel: weapon,
+    effects: settings,
+    mapStyle: world?.style || (world?.mapId === 'island-01' ? 'island' : 'outpost'),
+  });
+  // The composer now draws the held weapon inside the HDR chain (bloom + grade +
+  // ACES), so the direct-to-canvas overlay in `weapon.render()` is switched off.
+  weapon.setComposedByPost(true);
+  // Boot value of the persisted FILM GRAIN factor (1 = tier default). The
+  // on/off switch was applied by `effects` above.
+  postfx?.setGrain?.(Number.isFinite(Number(settings.grain)) ? Number(settings.grain) : 1);
   player.setSensitivity(CONFIG.player.mouseSensitivity * THREE.MathUtils.clamp(settings.sensitivity, 0.25, 3.0));
 
   // Gamepad layer (Gamepad API + standard mapping; hot-pluggable). It is
@@ -1140,7 +1308,7 @@ async function boot() {
   game.state = 'menu';
   menuAngle = 2.4;
   updateMenuCamera(0.016);
-  world.update(0, 0.016);
+  world.update(0, 0.016, camera);
   effectFirstFrame();
   postfx.render(0.016);
   weapon.render(renderer);
@@ -1158,6 +1326,7 @@ async function boot() {
   emit('game:state', { state: 'menu' });
   loaded = true;
   lastFrame = performance.now();
+  lastInputFrame = lastFrame;
   requestAnimationFrame(animate);
 
   const bootEl = document.getElementById('boot');
@@ -1240,7 +1409,91 @@ async function boot() {
       get quality() { return currentQuality; },
       setQuality(value) {
         applyQuality(value);
+        // Keep the UI store (and localStorage) in sync, otherwise the next
+        // settings emit would restore the old tier.
+        ui?.setQuality?.(value);
         return currentQuality;
+      },
+      get resolution() { return settings.resolution; },
+      setResolution(value) {
+        applyResolution(value);
+        ui?.setResolution?.(settings.resolution);
+        return settings.resolution;
+      },
+      get frameRateLimit() { return settings.frameRateLimit; },
+      setFrameRateLimit(value) {
+        return ui?.setFrameRateLimit(value) ?? applyFrameRateLimit(value);
+      },
+      get antialiasing() { return settings.antialiasing; },
+      setAntialiasing(mode) {
+        return ui?.setAntialiasing(mode) ?? applyAntialiasing(mode);
+      },
+      get effects() {
+        return {
+          shadows: settings.shadows !== false,
+          bloom: settings.bloom !== false,
+          rays: settings.rays !== false,
+          ao: settings.ao !== false,
+          ssr: settings.ssr !== false,
+          ssgi: settings.ssgi !== false,
+          taa: settings.antialiasing === 'taa',
+          grainOn: settings.grainOn !== false,
+          vignette: settings.vignette !== false,
+          aberration: settings.aberration !== false,
+        };
+      },
+      setEffect(name, enabled = true) {
+        const key = name === 'grain' ? 'grainOn' : name;
+        if (key === 'taa') return this.setTemporalAA(enabled);
+        const metric = {
+          shadows: () => applyShadows(enabled),
+          bloom: () => postfx?.setBloom?.(enabled),
+          rays: () => postfx?.setSunShafts?.(enabled),
+          ao: () => postfx?.setAmbientOcclusion?.(enabled),
+          ssr: () => postfx?.setScreenSpaceReflections?.(enabled),
+          ssgi: () => postfx?.setScreenSpaceGI?.(enabled),
+          grainOn: () => postfx?.setFilmGrainEnabled?.(enabled),
+          vignette: () => postfx?.setVignette?.(enabled),
+          aberration: () => postfx?.setChromaticAberration?.(enabled),
+        }[key];
+        if (!metric) return null;
+        settings[key] = enabled !== false;
+        ui?.setEffect?.(key, settings[key]);
+        return metric();
+      },
+      setShadows(enabled = true) { return this.setEffect('shadows', enabled); },
+      setBloom(enabled = true) { return this.setEffect('bloom', enabled); },
+      setSunShafts(enabled = true) { return this.setEffect('rays', enabled); },
+      setScreenSpaceReflections(enabled = true) { return this.setEffect('ssr', enabled); },
+      setScreenSpaceGI(enabled = true) { return this.setEffect('ssgi', enabled); },
+      setFilmGrainEnabled(enabled = true) { return this.setEffect('grainOn', enabled); },
+      setVignette(enabled = true) { return this.setEffect('vignette', enabled); },
+      setChromaticAberration(enabled = true) { return this.setEffect('aberration', enabled); },
+      setAmbientOcclusion(enabled = true) {
+        // Dev mirror of the SYSTEM CONFIG switch: keep the UI store in sync so
+        // the settings row and localStorage agree, then push the real value.
+        settings.ao = enabled !== false;
+        ui?.setAmbientOcclusion?.(settings.ao);
+        const effective = postfx?.setAmbientOcclusion?.(settings.ao);
+        return effective ?? postfx?.ambientOcclusionActive ?? settings.ao;
+      },
+      setTemporalAA(enabled = true) {
+        const mode = enabled !== false ? 'taa'
+          : currentQuality === 'lowest' || settings.antialiasing === 'off' ? 'off' : 'msaa';
+        this.setAntialiasing(mode);
+        return postfx?.temporalAAActive ?? (settings.antialiasing === 'taa');
+      },
+      resetTemporalAA() {
+        postfx?.resetTemporalAA?.();
+        return true;
+      },
+      setFilmGrain(level = 1) {
+        // Dev mirror of the SYSTEM CONFIG FILM GRAIN slider: sync the UI store
+        // (panel + localStorage) and return the effective amount (tier × level).
+        const value = THREE.MathUtils.clamp(Number.isFinite(Number(level)) ? Number(level) : 1, 0, 2);
+        settings.grain = value;
+        ui?.setFilmGrain?.(value);
+        return postfx?.setGrain?.(value) ?? value;
       },
       killAll() {
         if (!enemies) return 0;
@@ -1382,6 +1635,22 @@ window.__sandstrikeApp = {
   get gamepad() { return gamepad; },
   get adaptiveScale() { return adaptiveScale; },
   get quality() { return currentQuality; },
+  get resolution() { return settings.resolution; },
+  get frameRateLimit() { return settings.frameRateLimit; },
+  get effects() {
+    return {
+      shadows: settings.shadows !== false,
+      bloom: settings.bloom !== false,
+      rays: settings.rays !== false,
+      ao: settings.ao !== false,
+      ssr: settings.ssr !== false,
+      ssgi: settings.ssgi !== false,
+      taa: settings.antialiasing === 'taa',
+      grainOn: settings.grainOn !== false,
+      vignette: settings.vignette !== false,
+      aberration: settings.aberration !== false,
+    };
+  },
   get stageId() { return currentStage ? currentStage.id : null; },
   get difficulty() { return currentDifficultyId; },
 };

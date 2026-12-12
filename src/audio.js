@@ -1186,7 +1186,8 @@ export class GameAudio {
   shot(kind = 'rifle') {
     if (!this._canPlay()) return;
     const now = this.ctx.currentTime;
-    if (now - this._lastShot < 0.028) return; // hard safety for double-taps
+    const minInterval = kind === 'gatling' ? 0.021 : 0.028;
+    if (now - this._lastShot < minInterval) return; // hard safety for double-taps
     this._lastShot = now;
     this._shotFlip = (this._shotFlip + 1) % 3;
     const flip = this._shotFlip;
@@ -1233,41 +1234,41 @@ export class GameAudio {
     }
   }
 
-  /** Gatling: high, mechanical, tight; ~0.8x the rifle level so 19 rps do not fatigue. */
+  /** Gatling: tight, blazing rotary minigun bark tuned for 40 rps (2400 rpm) BRRRRT. */
   _shotGatling(flip) {
-    const punch = 0.78 + Math.random() * 0.12;
+    const punch = 0.66 + Math.random() * 0.12;
     const pan = rand(-0.04, 0.04);
 
-    // Hard mechanical crack (higher + narrower than the rifle).
+    // Crisp high-velocity rotary crack.
     this._noiseBurst({
-      duration: 0.032, peak: 0.44 * punch, attack: 0.001,
-      type: 'highpass', freq: 2350, freqEnd: 5200, q: 0.85,
-      pan, send: 0.12,
+      duration: 0.024, peak: 0.38 * punch, attack: 0.001,
+      type: 'highpass', freq: 2450, freqEnd: 5400, q: 0.85,
+      pan, send: 0.10,
     });
-    // Tight mid body.
+    // Punchy tight mid body (short enough that 40 rps stacks into a clean buzz).
     this._noiseBurst({
-      duration: 0.075, peak: 0.3 * punch, attack: 0.001,
-      type: 'bandpass', freq: 1250 + flip * 45, freqEnd: 620, q: 1.1,
-      pan, send: 0.16,
+      duration: 0.052, peak: 0.27 * punch, attack: 0.001,
+      type: 'bandpass', freq: 1320 + flip * 55, freqEnd: 680, q: 1.15,
+      pan, send: 0.14,
     });
-    // Higher motor pulse instead of the rifle's deep sub thump.
+    // Rotary drive pulse.
     this._tone({
-      type: 'triangle', freq: 205 + flip * 6, freqEnd: 82, duration: 0.08,
-      peak: 0.22 * punch, attack: 0.001, pan, send: 0.1,
+      type: 'triangle', freq: 220 + flip * 8, freqEnd: 92, duration: 0.052,
+      peak: 0.20 * punch, attack: 0.001, pan, send: 0.09,
     });
-    // Feed / bolt tick.
+    // High-speed bolt & belt feed tick.
     this._noiseBurst({
-      t: 0.012, duration: 0.016, peak: 0.07, attack: 0.001,
-      type: 'bandpass', freq: 4200, q: 2.6, pan, send: 0.08,
+      t: 0.008, duration: 0.012, peak: 0.06, attack: 0.001,
+      type: 'bandpass', freq: 4400, q: 2.6, pan, send: 0.07,
     });
-    // Short tail (the barrels mask the outdoor slap).
+    // Short tail.
     this._noiseBurst({
-      t: 0.015, duration: 0.16, peak: 0.055, attack: 0.012,
-      type: 'lowpass', freq: 700, freqEnd: 240, q: 0.6,
-      pan: pan * 2, send: 0.26,
+      t: 0.012, duration: 0.12, peak: 0.045, attack: 0.01,
+      type: 'lowpass', freq: 720, freqEnd: 250, q: 0.6,
+      pan: pan * 2, send: 0.22,
     });
     if (flip === 0) {
-      this._metal({ t: 0.004, base: 1900, duration: 0.045, peak: 0.02, spread: 2.1, send: 0.16 });
+      this._metal({ t: 0.003, base: 2050, duration: 0.036, peak: 0.018, spread: 2.1, send: 0.14 });
     }
   }
 
@@ -1310,35 +1311,41 @@ export class GameAudio {
     }
   }
 
-  /** RPG launch: igniter thump + rising whoosh + tube resonance (explosion is separate). */
+  /** RPG launch: heavy booster tube thump + roaring sustainer whoosh + backblast. */
   _shotRocket(flip) {
-    const punch = 0.95 + Math.random() * 0.1;
-    const pan = rand(-0.08, 0.08);
+    const punch = 1.05 + Math.random() * 0.1;
+    const pan = rand(-0.06, 0.06);
 
-    // Igniter thump.
+    // Deep hollow tube booster ignition thump.
     this._tone({
-      type: 'sine', freq: 108, freqEnd: 27, duration: 0.4,
-      peak: 0.48 * punch, attack: 0.003, pan, send: 0.18,
+      type: 'sine', freq: 118, freqEnd: 26, duration: 0.48,
+      peak: 0.62 * punch, attack: 0.002, pan, send: 0.22,
     });
-    // Launch whoosh: rising band-passed noise.
+    // Backblast pressure punch.
     this._noiseBurst({
-      duration: 0.6, peak: 0.28 * punch, attack: 0.02,
-      type: 'bandpass', freq: 380, freqEnd: 2200, q: 0.9,
-      pan, send: 0.35,
+      duration: 0.18, peak: 0.42 * punch, attack: 0.002,
+      type: 'lowpass', freq: 980, freqEnd: 190, q: 0.7,
+      pan, send: 0.30,
+    });
+    // Rocket sustainer whoosh: screaming band-passed exhaust sweep.
+    this._noiseBurst({
+      t: 0.015, duration: 0.85, peak: 0.36 * punch, attack: 0.025,
+      type: 'bandpass', freq: 420, freqEnd: 2650, q: 0.85,
+      pan, send: 0.42,
     });
     // Ignition crackle slap.
     this._noiseBurst({
-      t: 0.01, duration: 0.09, peak: 0.24 * punch, attack: 0.001,
-      type: 'highpass', freq: 900, freqEnd: 2600, q: 0.7,
-      pan, send: 0.25,
+      t: 0.008, duration: 0.11, peak: 0.28 * punch, attack: 0.001,
+      type: 'highpass', freq: 950, freqEnd: 2800, q: 0.7,
+      pan, send: 0.28,
     });
-    // Launcher / tube resonance.
-    this._metal({ t: 0.012, base: 260 + flip * 20, duration: 0.16, peak: 0.05, spread: 2.2, send: 0.3 });
-    // Exhaust tail.
+    // Launch tube metallic resonance.
+    this._metal({ t: 0.01, base: 245 + flip * 18, duration: 0.20, peak: 0.06, spread: 2.1, send: 0.32 });
+    // Exhaust rumble tail.
     this._noiseBurst({
-      t: 0.12, duration: 0.8, peak: 0.09 * punch, attack: 0.08,
-      type: 'lowpass', freq: 700, freqEnd: 180, q: 0.5,
-      pan: pan * 2, send: 0.55,
+      t: 0.12, duration: 0.95, peak: 0.12 * punch, attack: 0.08,
+      type: 'lowpass', freq: 760, freqEnd: 170, q: 0.5,
+      pan: pan * 2, send: 0.6,
     });
   }
 
@@ -1366,10 +1373,11 @@ export class GameAudio {
     const loop = this._spinLoop;
     if (!loop || !this.ctx || this.disposed) return;
     const now = this.ctx.currentTime;
-    try { loop.hum.frequency.setTargetAtTime(46 + 34 * value, now, 0.02); } catch (_) { /* ignore */ }
-    try { loop.band.frequency.setTargetAtTime(170 + 310 * value, now, 0.03); } catch (_) { /* ignore */ }
+    try { loop.hum.frequency.setTargetAtTime(52 + 86 * value, now, 0.02); } catch (_) { /* ignore */ }
+    try { loop.band.frequency.setTargetAtTime(200 + 540 * value, now, 0.03); } catch (_) { /* ignore */ }
     if (loop.spinning) {
-      try { loop.gain.gain.setTargetAtTime(0.02 + 0.045 * value, now, 0.06); } catch (_) { /* ignore */ }
+      try { loop.gain.gain.setTargetAtTime(0.028 + 0.062 * value, now, 0.05); } catch (_) { /* ignore */ }
+      try { loop.humGain.gain.setTargetAtTime(0.020 + 0.036 * value, now, 0.05); } catch (_) { /* ignore */ }
     }
   }
 
@@ -1526,12 +1534,12 @@ export class GameAudio {
 
   explosion(scale = 1) {
     if (!this._canPlay()) return;
-    const s = clamp(scale, 0.35, 2.6);
+    const s = clamp(scale, 0.35, 3.0);
     const pan = rand(-0.25, 0.25);
     // Core sub.
-    const sub = this._osc('sine', 88 * (1 / Math.sqrt(s)), this._now(), this._now() + 1.1);
+    const sub = this._osc('sine', 88 * (1 / Math.sqrt(s)), this._now(), this._now() + 1.1 * Math.max(1, s * 0.65));
     try {
-      sub.frequency.exponentialRampToValueAtTime(26, this._now() + 0.75);
+      sub.frequency.exponentialRampToValueAtTime(22, this._now() + 0.75 * Math.max(1, s * 0.6));
     } catch (_) { /* ignore */ }
     const shaper = this.ctx.createWaveShaper();
     const curve = new Float32Array(256);
@@ -1542,30 +1550,113 @@ export class GameAudio {
     shaper.curve = curve;
     shaper.oversample = '2x';
     const subEnv = this._gain(0);
-    this._hit(subEnv, this._now(), 0.5 * s, 0.004, 0.8);
+    this._hit(subEnv, this._now(), Math.min(0.85, 0.5 * s), 0.004, 0.85 * Math.max(1, s * 0.55));
     sub.connect(shaper);
     shaper.connect(subEnv);
     this._out(subEnv, { pan, send: 0.35 });
 
     // Body / fireball.
     this._noiseBurst({
-      duration: 0.55 * s, peak: 0.4 * s, attack: 0.004,
+      duration: 0.55 * s, peak: Math.min(0.75, 0.4 * s), attack: 0.004,
       type: 'lowpass', freq: 1300, freqEnd: 160, q: 0.6,
       pan, send: 0.45,
     });
     // Debris crackle.
     this._noiseBurst({
-      t: 0.03, duration: 0.3 * s, peak: 0.22 * s, attack: 0.002,
+      t: 0.03, duration: 0.3 * s, peak: Math.min(0.45, 0.22 * s), attack: 0.002,
       type: 'highpass', freq: 1400, freqEnd: 600, q: 0.7,
       pan: -pan, send: 0.4,
     });
     // Distant tail.
     this._noiseBurst({
-      t: 0.08, duration: 1.2 * s, peak: 0.13 * s, attack: 0.06,
+      t: 0.08, duration: 1.2 * s, peak: Math.min(0.28, 0.13 * s), attack: 0.06,
       type: 'lowpass', freq: 420, freqEnd: 120, q: 0.5,
       pan, send: 0.7,
     });
-    if (chance(0.6)) this._metal({ t: 0.02, base: 180, duration: 0.4, peak: 0.06 * s, send: 0.5 });
+    if (s >= 1.8) {
+      // Heavy warhead supersonic shockwave crack + deep seismic rumble.
+      this._noiseBurst({
+        duration: 0.09, peak: 0.52, attack: 0.001,
+        type: 'highpass', freq: 1650, freqEnd: 4200, q: 0.7,
+        pan, send: 0.32,
+      });
+      this._tone({
+        type: 'sine', freq: 56, freqEnd: 19, duration: 1.45,
+        peak: 0.56, attack: 0.004, pan, send: 0.38,
+      });
+      this._noiseBurst({
+        t: 0.14, duration: 2.0, peak: 0.22, attack: 0.12,
+        type: 'lowpass', freq: 310, freqEnd: 85, q: 0.5,
+        pan: -pan * 0.6, send: 0.8,
+      });
+    }
+    if (chance(0.6) || s >= 1.8) this._metal({ t: 0.02, base: 180, duration: 0.45, peak: Math.min(0.14, 0.06 * s), send: 0.5 });
+  }
+
+  /**
+   * Catastrophic multi-phase tactical nuclear detonation:
+   *   1. Instant blinding supersonic pressure crack + sub-20Hz tectonic bass drop
+   *   2. Roaring thermal plasma furnace wall
+   *   3. Delayed secondary shockwave thunderclap + 4.5s seismic aftershock rumble
+   */
+  nuclearExplosion(scale = 1) {
+    if (!this._canPlay()) return;
+    const s = clamp(scale, 0.6, 1.6);
+    const now = this._now();
+
+    // 1. Massive tectonic sub-bass drop (64Hz -> 15Hz over 2.6s through soft-clipper).
+    const sub = this._osc('sine', 64, now, now + 3.0 * s);
+    try {
+      sub.frequency.exponentialRampToValueAtTime(15, now + 2.4 * s);
+    } catch (_) { /* ignore */ }
+    const shaper = this.ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 255) * 2 - 1;
+      curve[i] = Math.tanh(x * 3.4);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+    const subEnv = this._gain(0);
+    this._hit(subEnv, now, 0.95, 0.003, 2.5 * s);
+    sub.connect(shaper);
+    shaper.connect(subEnv);
+    this._out(subEnv, { pan: 0, send: 0.45 });
+
+    // 2. Blinding supersonic pressure crack at t = 0.
+    this._noiseBurst({
+      duration: 0.14, peak: 0.72, attack: 0.001,
+      type: 'highpass', freq: 1400, freqEnd: 5200, q: 0.65,
+      pan: 0, send: 0.35,
+    });
+    // 3. Roaring thermal plasma fireball wall.
+    this._noiseBurst({
+      t: 0.02, duration: 1.8 * s, peak: 0.80, attack: 0.008,
+      type: 'lowpass', freq: 1600, freqEnd: 130, q: 0.55,
+      pan: 0, send: 0.58,
+    });
+    // 4. Delayed secondary shockwave thunderclap (t = 0.34s).
+    this._tone({
+      t: 0.34, type: 'sine', freq: 48, freqEnd: 16, duration: 2.2 * s,
+      peak: 0.78, attack: 0.006, pan: rand(-0.15, 0.15), send: 0.5,
+    });
+    this._noiseBurst({
+      t: 0.34, duration: 0.55, peak: 0.62, attack: 0.005,
+      type: 'bandpass', freq: 620, freqEnd: 180, q: 0.7,
+      pan: 0, send: 0.62,
+    });
+    // 5. Long 4.4-second rolling seismic aftermath & debris rain.
+    this._noiseBurst({
+      t: 0.25, duration: 4.4 * s, peak: 0.36, attack: 0.20,
+      type: 'lowpass', freq: 280, freqEnd: 65, q: 0.5,
+      pan: 0, send: 0.85,
+    });
+    this._noiseBurst({
+      t: 0.18, duration: 1.6, peak: 0.26, attack: 0.04,
+      type: 'highpass', freq: 1800, freqEnd: 650, q: 0.6,
+      pan: rand(-0.3, 0.3), send: 0.55,
+    });
+    this._metal({ t: 0.03, base: 145, duration: 0.85, peak: 0.16, send: 0.55 });
   }
 
   enemyShot(distance = 20, pan = 0) {

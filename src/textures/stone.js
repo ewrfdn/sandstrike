@@ -17,13 +17,13 @@
  * Texture set contract:
  *   map            albedo        sRGB
  *   normalMap      tangent space  linear (Sobel from a 1024px height canvas)
- *   roughnessMap   linear
+ *   ormMap         cavity AO, roughness, zero metalness (linear)
+ *   roughnessMap   alias of ormMap for existing material consumers
  *
- * Everything here is drawn with Canvas2D at load time; tune the constants in the
- * TUNING block below to iterate on this material without touching the others.
+ * The offline baker and the missing-file fallback use this same generator.
  */
-import { clamp, makeRNG } from '../utils.js';
-import { TAU, ctxOf, el, fillCanvas, normalFromHeightCanvas, overlayGrain, overlayNoise, textureFromCanvas, wrapDraw } from './core.js';
+import { clamp, makeRNG, smoothstep } from '../utils.js';
+import { TAU, ctxOf, el, fillCanvas, hash2, normalFromHeightCanvas, overlayGrain, overlayNoise, textureFromCanvas, tileFbm, wrapDraw } from './core.js';
 
 // ---------------------------------------------------------------------------
 // TUNING
@@ -35,13 +35,13 @@ const HEIGHT_SIZE = 1024;  // resolution of the height canvas the normal map com
 const NORMAL_STRENGTH = 3.2;
 
 // warm desert sandstone; hue/sat/lightness drift is applied per block
-const SANDSTONE = { hue: 35, sat: 26, light: 58 };
+const SANDSTONE = { hue: 36, sat: 22, light: 59 };
 
-const CHIP_CHANCE = 0.5;    // fraction of blocks with a broken corner
-const STRATA_CHANCE = 0.5;  // fraction of blocks with sedimentary bedding
-const PIT_CHANCE = 0.7;     // fraction of blocks with surface pockmarks
-const SALT_CHANCE = 0.12;   // fraction of blocks with pale salt/efflorescence bloom
-const DIRTY_CHANCE = 0.32;  // fraction of blocks that are noticeably soot/dirt stained
+const CHIP_CHANCE = 0.45;   // fraction of blocks with a broken corner
+const STRATA_CHANCE = 0.42; // fraction of blocks with subtle sedimentary bedding
+const PIT_CHANCE = 0.65;    // fraction of blocks with surface pockmarks
+const SALT_CHANCE = 0.16;   // fraction of blocks with pale salt/efflorescence bloom
+const DIRTY_CHANCE = 0.28;  // fraction of blocks that are subtly soot/dirt stained
 
 // ---------------------------------------------------------------------------
 // layout
@@ -119,7 +119,7 @@ function buildAshlar(rng) {
 /** Rounded, slightly irregular block outline (deterministic per block). */
 function blockPath(ctx, b) {
   const rng = makeRNG(b.seed + 1);
-  const j = 1.4 + b.worn * 2.4; // edge irregularity grows with weathering
+  const j = 2.5 + b.worn * 5; // edge irregularity grows with weathering
   const r = 2 + rng() * 4;      // corner radius
   const { x, y, w, h } = b;
   ctx.beginPath();
@@ -144,9 +144,14 @@ function chipPath(ctx, b, cx, cy, size) {
   const rng = makeRNG(b.seed + 7);
   ctx.beginPath();
   ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + size * (0.6 + rng() * 0.5), cy + (rng() - 0.3) * size * 0.4);
-  ctx.lineTo(cx + size * (0.2 + rng() * 0.4), cy + size * (0.5 + rng() * 0.4));
-  ctx.lineTo(cx + (rng() - 0.5) * size * 0.3, cy + size * (0.7 + rng() * 0.3));
+  const sx = cx === b.x ? size : -size;
+  const sy = cy === b.y ? size : -size;
+  ctx.lineTo(cx + sx * (0.58 + rng() * 0.4), cy);
+  ctx.lineTo(cx + sx * 0.60, cy + sy * (0.08 + rng() * 0.19));
+  ctx.lineTo(cx + sx * 0.49, cy + sy * (0.12 + rng() * 0.25));
+  ctx.lineTo(cx + sx * 0.33, cy + sy * (0.31 + rng() * 0.21));
+  ctx.lineTo(cx + sx * 0.17, cy + sy * (0.35 + rng() * 0.30));
+  ctx.lineTo(cx, cy + sy * (0.62 + rng() * 0.27));
   ctx.closePath();
 }
 
@@ -194,19 +199,16 @@ function strataLines(ctx, b, rng) {
   }
 }
 
-/** Small wind pits: dark eye + lit lower lip. */
-function drawPits(ctx, b, pitRng, alphaScale = 1) {
+/** Identical pores in all three passes, including copies at a tile boundary. */
+function drawPits(ctx, b, fill) {
+  const pitRng = makeRNG(b.pits.seed);
+  ctx.fillStyle = fill;
   for (let i = 0; i < b.pits.count; i++) {
     const px = b.x + 6 + pitRng() * (b.w - 12);
     const py = b.y + 6 + pitRng() * (b.h - 12);
     const r = 0.6 + pitRng() * 2.4;
-    ctx.fillStyle = `rgba(48,32,18,${(0.15 + pitRng() * 0.25) * alphaScale})`;
     ctx.beginPath();
     ctx.ellipse(px, py, r, r * (0.5 + pitRng() * 0.6), pitRng() * TAU, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = `rgba(250,240,220,${(0.10 + pitRng() * 0.16) * alphaScale})`;
-    ctx.beginPath();
-    ctx.arc(px + r * 0.2, py + r * 0.55, r * 0.45, 0, TAU);
     ctx.fill();
   }
 }
@@ -247,7 +249,7 @@ function drawBlockAlbedo(ctx, b) {
     ctx.fillRect(mx - mr, my - mr, mr * 2, mr * 2);
   }
 
-  if (b.pits) drawPits(ctx, b, makeRNG(b.pits.seed));
+  if (b.pits) drawPits(ctx, b, 'rgba(75,58,42,0.32)');
 
   // salt bloom / efflorescence
   if (b.salt) {
@@ -271,14 +273,8 @@ function drawBlockAlbedo(ctx, b) {
     const [cx, cy] = chipCorner(b);
     const chipSize = b.w * b.chip.size;
     chipPath(ctx, b, cx, cy, chipSize);
-    ctx.fillStyle = `hsl(${b.hue - 3} ${Math.max(6, b.sat - 8)}% ${Math.max(26, b.light - 17)}%)`;
+    ctx.fillStyle = `hsl(${b.hue - 3} ${Math.max(6, b.sat - 8)}% ${b.light - 6}%)`;
     ctx.fill();
-    ctx.lineWidth = 2.2;
-    ctx.strokeStyle = 'rgba(20,13,8,0.30)';
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,244,220,0.14)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
   }
 
   // soot / dirt staining on some blocks
@@ -315,28 +311,6 @@ function drawBlockAlbedo(ctx, b) {
   }
 
   ctx.restore();
-
-  // crisp bevel: lit top/left edge, shadowed bottom/right edge + contact AO
-  const bevelLight = 1.2;
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(b.x + 3, b.y + 1.6);
-  ctx.lineTo(b.x + b.w - 3, b.y + 1.6);
-  ctx.moveTo(b.x + 1.6, b.y + 3);
-  ctx.lineTo(b.x + 1.6, b.y + b.h - 3);
-  ctx.lineWidth = bevelLight;
-  ctx.strokeStyle = 'rgba(255,248,228,0.18)';
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(b.x + 2, b.y + b.h - 1.8);
-  ctx.lineTo(b.x + b.w - 2, b.y + b.h - 1.8);
-  ctx.moveTo(b.x + b.w - 1.8, b.y + 2);
-  ctx.lineTo(b.x + b.w - 1.8, b.y + b.h - 2);
-  ctx.lineWidth = 2.6;
-  ctx.strokeStyle = 'rgba(22,14,8,0.26)';
-  ctx.stroke();
-  ctx.restore();
 }
 
 /** Draw every block (plus the wrapped copies that cross the tile border). */
@@ -350,7 +324,6 @@ function drawMasonryBlocks(ctx, blocks) {
 // height
 // ---------------------------------------------------------------------------
 function drawBlockHeight(ctx, b) {
-  const rng = makeRNG(b.seed + 5);
   ctx.save();
   blockPath(ctx, b);
   ctx.clip();
@@ -368,18 +341,14 @@ function drawBlockHeight(ctx, b) {
 
   overlayNoise(ctx, HEIGHT_SIZE, HEIGHT_SIZE, { tile: 256, seed: b.seed % 991, alpha: 0.14, scale: 1, mode: 'overlay' });
 
-  if (b.pits) {
-    const prng = makeRNG(b.pits.seed + 1);
-    for (let i = 0; i < b.pits.count; i++) {
-      const px = b.x + 6 + prng() * (b.w - 12);
-      const py = b.y + 6 + prng() * (b.h - 12);
-      const r = 0.6 + prng() * 2.2;
-      ctx.fillStyle = 'rgba(18,18,18,0.8)';
-      ctx.beginPath();
-      ctx.ellipse(px, py, r, r * (0.5 + prng() * 0.6), prng() * TAU, 0, TAU);
-      ctx.fill();
-    }
+  // Step down to the joint along the actual chipped block silhouette.
+  blockPath(ctx, b);
+  for (const width of [12, 7, 3]) {
+    ctx.lineWidth = width;
+    ctx.strokeStyle = 'rgba(45,45,45,0.27)';
+    ctx.stroke();
   }
+  if (b.pits) drawPits(ctx, b, 'rgba(45,45,45,0.62)');
 
   if (b.strata) {
     const srng = makeRNG(b.strata.seed + 1);
@@ -420,7 +389,6 @@ function drawBlockHeight(ctx, b) {
     ctx.fill();
   }
   ctx.restore();
-  void rng;
 }
 
 // ---------------------------------------------------------------------------
@@ -443,18 +411,7 @@ function drawBlockRough(ctx, b) {
   ctx.fillStyle = g;
   ctx.fillRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
   overlayNoise(ctx, S, S, { tile: 256, seed: b.seed % 983, alpha: 0.12, scale: 1, mode: 'overlay' });
-  if (b.pits) {
-    const prng = makeRNG(b.pits.seed + 3);
-    for (let i = 0; i < b.pits.count; i++) {
-      const px = b.x + 6 + prng() * (b.w - 12);
-      const py = b.y + 6 + prng() * (b.h - 12);
-      const r = 0.6 + prng() * 2.2;
-      ctx.fillStyle = 'rgba(248,248,248,0.85)';
-      ctx.beginPath();
-      ctx.ellipse(px, py, r, r * (0.5 + prng() * 0.6), prng() * TAU, 0, TAU);
-      ctx.fill();
-    }
-  }
+  if (b.pits) drawPits(ctx, b, 'rgba(248,248,248,0.85)');
   if (b.chip) {
     const [ccx, ccy] = chipCorner(b);
     chipPath(ctx, b, ccx, ccy, b.w * b.chip.size);
@@ -470,7 +427,7 @@ function drawBlockRough(ctx, b) {
 export function makeStone(aniso, reg) {
   const rng = makeRNG(4242);
   const blocks = buildAshlar(rng);
-  const mortar = '#655340';
+  const mortar = '#75634e';
 
   // ---- albedo -------------------------------------------------------------
   const albedo = el(S, S);
@@ -564,9 +521,40 @@ export function makeStone(aniso, reg) {
   overlayNoise(rctx, S, S, { tile: 256, seed: 65, alpha: 0.10, scale: 1, mode: 'overlay' });
   overlayGrain(rctx, S, S, { alpha: 0.06, seed: 66 });
 
+  // Subtle mineral flecks, quartz sparkle and delicate quarry grain across stone faces.
+  // Keep mortar dusty and reserve contact darkening for the indirect-light channel.
+  const color = ctx.getImageData(0, 0, S, S);
+  const relief = hctx.getImageData(0, 0, S, S);
+  const orm = rctx.getImageData(0, 0, S, S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const i = (y * S + x) * 4;
+      const u = x / S, v = y / S;
+      const face = smoothstep(60, 155, relief.data[i]);
+      const warp = tileFbm(u, v, 3, 502);
+      const mineral = tileFbm(u * 8, v * 9, 3, 504);
+      const bed = tileFbm(u * 2, v * 10 + warp * 1.35 + mineral * 0.22, 3, 503);
+      const lamina = (1 - smoothstep(0.32, 0.50, bed)) * face * 0.42;
+      const grain = hash2(x, y, 505);
+      const quartz = smoothstep(0.90, 0.99, grain) * face;
+      const flecks = ((mineral - 0.5) * 28 + (grain - 0.5) * 9) * face;
+      color.data[i] = clamp(color.data[i] + flecks + quartz * 12 - lamina * 10, 0, 255);
+      color.data[i + 1] = clamp(color.data[i + 1] + flecks + quartz * 14 - lamina * 14, 0, 255);
+      color.data[i + 2] = clamp(color.data[i + 2] + flecks + quartz * 15 - lamina * 18, 0, 255);
+      relief.data[i] = clamp(relief.data[i] + flecks * 0.65 + quartz * 4 - lamina * 7, 0, 255);
+      orm.data[i] = Math.round((0.62 + face * 0.38) * 255);
+      orm.data[i + 1] = clamp(orm.data[i + 1] + lamina * 5 - quartz * 22, 185, 252);
+      orm.data[i + 2] = 0;
+    }
+  }
+  ctx.putImageData(color, 0, 0);
+  hctx.putImageData(relief, 0, 0);
+  rctx.putImageData(orm, 0, 0);
+  const ormMap = reg(textureFromCanvas(rough, { srgb: false, aniso }));
   return {
     map: reg(textureFromCanvas(albedo, { aniso })),
-    normalMap: reg(normalFromHeightCanvas(height, NORMAL_STRENGTH, aniso)),
-    roughnessMap: reg(textureFromCanvas(rough, { srgb: false, aniso })),
+    normalMap: reg(normalFromHeightCanvas(height, NORMAL_STRENGTH, aniso, true)),
+    roughnessMap: ormMap,
+    ormMap,
   };
 }

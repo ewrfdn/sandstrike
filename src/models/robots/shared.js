@@ -2,11 +2,6 @@
  * Robot chassis shared library — geometry primitives, palette/vertex-colour
  * machinery and the generic part builders used by every chassis.
  *
- * Moved verbatim out of src/enemies.js by the model-split refactor; primitive
- * arguments and emission order are unchanged.  Each generic builder calls the
- * chassis module's hook (if it exported one) at the position where the old
- * `if (key === ...) / else if` chain sat, so the merged geometry is identical.
- *
  * A chassis module (`./scout.js`, `./rifleman.js`, ...) exports:
  *   meta   model-viewer metadata (id / kind / group / label / type / defaultPose)
  *   def    its ROBOT_TYPES entry (gameplay stats + model dimensions)
@@ -17,6 +12,8 @@
  *          the queued bucket for a fully chassis-specific pelvis.
  */
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createRobotSurfaceMaps, surfaceRegion } from './surfaces.js';
 
 const _TMP = {
   v1: new THREE.Vector3(),
@@ -45,6 +42,7 @@ function hash01(x, y, z) {
 export function createUnitGeos() {
   return {
     box: new THREE.BoxGeometry(1, 1, 1),
+    plate: new RoundedBoxGeometry(1, 1, 1, 1, 0.085),
     cyl: new THREE.CylinderGeometry(1, 1, 1, 10, 1),
     cyl6: new THREE.CylinderGeometry(1, 1, 1, 6, 1),
     // open-ended variant for enemy laser sights: a capped cylinder aimed at the
@@ -66,9 +64,8 @@ export function disposeUnitGeos(geos) {
 }
 
 /**
- * Palette bucket -> render channel. Palette colours are baked into vertex colours,
- * so every animated chassis part is a single draw call; the hit-flash and the
- * visor/core pulse are then just two tiny per-instance material clones.
+ * Palette bucket -> render channel. Vertex colours and atlas UVs preserve the
+ * finish of each primitive in a single opaque mesh per animated part.
  */
 const BUCKET_DEFS = {
   armor: { channel: 'body', tint: 'armor', shade: 1 },
@@ -82,21 +79,42 @@ const BUCKET_DEFS = {
 
 const WHITE_TINT = [0.75, 0.75, 0.75];
 const _tintColor = new THREE.Color();
+const EXPOSED_METAL = new THREE.Color(0xa8b0b5);
+const GUNMETAL = new THREE.Color(0x78828b);
 
 /** Palette hex -> linear RGB triple (respects three's colour management). */
 export function paletteTints(palette) {
   const out = {};
   for (const key in palette) {
     _tintColor.setHex(palette[key]);
+    if (key === 'armor') _tintColor.lerp(GUNMETAL, 0.14);
+    if (key === 'trim') _tintColor.lerp(EXPOSED_METAL, 0.42);
+    if (key === 'gun') _tintColor.lerp(GUNMETAL, 0.34);
     out[key] = [_tintColor.r, _tintColor.g, _tintColor.b];
   }
   return out;
 }
 
-/**
- * Merge { geo, matrix, tint:[r,g,b], shade } entries into one non-indexed geometry
- * with per-vertex colour (subtle brushed-metal variation * palette tint).
- */
+const uvBounds = new WeakMap();
+
+function normalizedUvBounds(geometry) {
+  let bounds = uvBounds.get(geometry);
+  if (bounds) return bounds;
+  const uv = geometry.attributes.uv;
+  let minU = 0, minV = 0, maxU = 1, maxV = 1;
+  // Authored extrusions use local XY in their UVs, including negative values.
+  for (let i = 0; i < uv.count; i++) {
+    minU = Math.min(minU, uv.getX(i));
+    minV = Math.min(minV, uv.getY(i));
+    maxU = Math.max(maxU, uv.getX(i));
+    maxV = Math.max(maxV, uv.getY(i));
+  }
+  bounds = { minU, minV, scaleU: 1 / (maxU - minU), scaleV: 1 / (maxV - minV) };
+  uvBounds.set(geometry, bounds);
+  return bounds;
+}
+
+/** Merge a part's primitives with per-vertex palette colours and atlas UVs. */
 function mergeEntries(entries) {
   let total = 0;
   const prepared = [];
@@ -120,8 +138,7 @@ function mergeEntries(entries) {
   for (let i = 0; i < prepared.length; i++) {
     const g = prepared[i];
     const entry = entries[i];
-    const tint = entry.tint || WHITE_TINT;
-    const shadeBase = entry.shade === undefined ? 1 : entry.shade;
+    const { tint, shade, surface } = entry;
     const posAttr = g.attributes.position;
     const norAttr = g.attributes.normal;
     const uvAttr = g.attributes.uv;
@@ -129,13 +146,24 @@ function mergeEntries(entries) {
     const vstart = offset * 3;
     positions.set(posAttr.array, vstart);
     if (norAttr) normals.set(norAttr.array, vstart);
-    if (uvAttr) uvs.set(uvAttr.array, offset * 2);
+    if (surface) {
+      const matrix = entry.matrix.elements;
+      const region = surfaceRegion(surface, hash01(matrix[12], matrix[13], matrix[14]));
+      const bounds = uvAttr && normalizedUvBounds(entry.geo);
+      for (let v = 0; v < vcount; v++) {
+        const ui = (offset + v) * 2;
+        const u = bounds ? (uvAttr.getX(v) - bounds.minU) * bounds.scaleU : 0.5;
+        const vCoord = bounds ? (uvAttr.getY(v) - bounds.minV) * bounds.scaleV : 0.5;
+        uvs[ui] = region.u + u * region.width;
+        uvs[ui + 1] = region.v + vCoord * region.height;
+      }
+    }
     for (let v = 0; v < vcount; v++) {
       const vi = vstart + v * 3;
-      const shade = shadeBase * (0.82 + hash01(positions[vi], positions[vi + 1], positions[vi + 2]) * 0.3);
-      colors[vi] = Math.min(1.2, tint[0] * shade);
-      colors[vi + 1] = Math.min(1.2, tint[1] * shade);
-      colors[vi + 2] = Math.min(1.2, tint[2] * shade);
+      const modulation = surface ? 0.96 + hash01(positions[vi], positions[vi + 1], positions[vi + 2]) * 0.08 : 1;
+      colors[vi] = tint[0] * shade * modulation;
+      colors[vi + 1] = tint[1] * shade * modulation;
+      colors[vi + 2] = tint[2] * shade * modulation;
     }
     offset += vcount;
     g.dispose();
@@ -168,20 +196,30 @@ export class RigBuilder {
   }
 
   _push(key, geo, matrix) {
-    const def = BUCKET_DEFS[key] || BUCKET_DEFS.armor;
+    const bucket = BUCKET_DEFS[key] ? key : 'armor';
+    const def = BUCKET_DEFS[bucket];
     this._list(def.channel).push({
       geo,
       matrix,
       tint: this.tints[def.tint] || WHITE_TINT,
       shade: def.shade,
+      surface: def.channel === 'body' ? bucket : null,
     });
   }
 
-  box(key, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) {
+  _block(geo, key, w, h, d, x, y, z, rx, ry, rz) {
     _TMP.e1.set(rx, ry, rz);
     _TMP.q1.setFromEuler(_TMP.e1);
     _TMP.m1.compose(_TMP.v1.set(x, y, z), _TMP.q1, _TMP.v2.set(w, h, d));
-    this._push(key, this.geos.box, _TMP.m1.clone());
+    this._push(key, geo, _TMP.m1.clone());
+  }
+
+  box(key, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) {
+    this._block(this.geos.box, key, w, h, d, x, y, z, rx, ry, rz);
+  }
+
+  plate(key, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) {
+    this._block(this.geos.plate, key, w, h, d, x, y, z, rx, ry, rz);
   }
 
   cyl(key, r, h, x, y, z, rx = 0, ry = 0, rz = 0, geoKey = 'cyl') {
@@ -224,7 +262,7 @@ export class RigBuilder {
     _TMP.v1.divideScalar(l);
     _TMP.q1.setFromUnitVectors(UP, _TMP.v1);
     _TMP.m1.compose(_TMP.v2.set(x, y, z), _TMP.q1, _TMP.v3.set(w, len, d));
-    this._push(key, this.geos.box, _TMP.m1.clone());
+    this._push(key, key === 'armor' ? this.geos.plate : this.geos.box, _TMP.m1.clone());
   }
 
   finish(group, materials, castShadow = true) {
@@ -250,13 +288,18 @@ export class RigBuilder {
 
 /** Base materials shared by every rig: the palette lives in baked vertex colours. */
 export function createRobotBaseMaterials() {
+  const [map, normalMap, ormMap] = createRobotSurfaceMaps();
   return {
     body: new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      metalness: 0.84,
-      roughness: 0.4,
-      envMapIntensity: 1.0,
+      map,
+      normalMap,
+      normalScale: new THREE.Vector2(0.72, 0.72),
+      roughnessMap: ormMap,
+      metalnessMap: ormMap,
+      metalness: 1,
+      roughness: 1,
     }),
     glow: new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -264,6 +307,15 @@ export function createRobotBaseMaterials() {
       toneMapped: false,
     }),
   };
+}
+
+/** The preview or enemy pool owns the maps shared by its material clones. */
+export function disposeRobotBaseMaterials({ body, glow }) {
+  body.map.dispose();
+  body.normalMap.dispose();
+  body.roughnessMap.dispose();
+  body.dispose();
+  glow.dispose();
 }
 
 /** Per-instance clones so hit-flash / visor-core pulse are local to one robot. */
@@ -278,7 +330,7 @@ function buildPelvis(b, M, def, hooks) {
   const ph = M.pelvisH;
   const pd = M.pelvisD;
   b.box('dark', pw * 0.82, ph * 0.9, pd * 0.86, 0, 0, 0);
-  b.box('armor', pw, ph, pd, 0, ph * 0.06, 0);
+  b.plate('armor', pw, ph, pd, 0, ph * 0.06, 0);
   b.cyl('trim', pw * 0.34, ph * 0.42, 0, ph * 0.5, 0);
   for (const side of [-1, 1]) {
     b.sphere('dark', M.hipX * 0.6, side * M.hipX, -ph * 0.16, 0);
@@ -307,9 +359,9 @@ export function buildTorso(b, M, def, hooks) {
 
   // inner frame + layered front armour
   b.box('dark', cw * 0.8, ch * 0.86, cd * 0.82, 0, cy, 0);
-  b.box('armor', cw, ch * 0.42, cd, 0, cy + ch * 0.26, 0);
-  b.box('armor', cw * 0.96, ch * 0.3, cd * 1.1, 0, cy + ch * 0.02, -cd * 0.02, -0.1, 0, 0);
-  b.box('armor', cw * 0.9, ch * 0.24, cd * 1.02, 0, cy - ch * 0.24, -cd * 0.01, 0.08, 0, 0);
+  b.plate('armor', cw, ch * 0.42, cd, 0, cy + ch * 0.26, 0);
+  b.plate('armor', cw * 0.96, ch * 0.3, cd * 1.1, 0, cy + ch * 0.02, -cd * 0.02, -0.1, 0, 0);
+  b.plate('armor', cw * 0.9, ch * 0.24, cd * 1.02, 0, cy - ch * 0.24, -cd * 0.01, 0.08, 0, 0);
   b.box('trim', cw * 0.34, ch * 0.2, cd * 0.18, 0, cy + ch * 0.02, -cd * 0.56);
   b.cyl('dark', cw * 0.22, ch * 0.12, 0, cy + ch * 0.5, 0);
   b.cyl('trim', cw * 0.16, ch * 0.05, 0, cy + ch * 0.56, 0);
@@ -348,8 +400,8 @@ export function buildHead(b, M, def, hooks) {
   const d = M.headD;
   const y = M.headY;
   b.box('dark', w * 0.84, h * 0.8, d * 0.88, 0, y, 0.01);
-  b.box('armor', w, h * 0.62, d, 0, y + h * 0.18, 0);
-  b.box('armor', w * 0.88, h * 0.28, d * 1.08, 0, y + h * 0.46, -d * 0.02, 0.08, 0, 0);
+  b.plate('armor', w, h * 0.62, d, 0, y + h * 0.18, 0);
+  b.plate('armor', w * 0.88, h * 0.28, d * 1.08, 0, y + h * 0.46, -d * 0.02, 0.08, 0, 0);
   b.box('armor', w * 0.82, h * 0.32, d * 0.92, 0, y - h * 0.42, 0.01, -0.06, 0, 0);
   // visor recess + emissive slit.  The recess is a solid dark box whose front
   // face sits at -0.52d-0.03, so the slit has to be placed PROUD of that face
@@ -427,7 +479,7 @@ export function buildLeg(b, M, def, side, hooks) {
   b.sphere('dark', w * 0.44, 0, ankleY, ankleZ);
   // foot + toe
   const footY = Math.min(ankleY - M.footH * 0.5, -M.hipY + M.footH * 0.5);
-  b.box('armor', M.footW, M.footH, M.footL, 0, footY, ankleZ - M.footL * 0.32);
+  b.plate('armor', M.footW, M.footH, M.footL, 0, footY, ankleZ - M.footL * 0.32);
   b.box('dark', M.footW * 0.9, M.footH * 0.42, M.footL * 1.02, 0, footY - M.footH * 0.32, ankleZ - M.footL * 0.32);
   b.box('trim', M.footW * 0.72, M.footH * 0.34, M.footL * 0.24, 0, footY + M.footH * 0.1, ankleZ - M.footL * 0.74, 0.1, 0, 0);
   b.box('dark', M.footW * 1.04, M.footH * 0.24, M.footL * 0.3, 0, footY - M.footH * 0.12, ankleZ + M.footL * 0.18);
@@ -474,7 +526,7 @@ export function buildGun(b, M, def, hooks) {
   const barrelCenterZ = -(bodyL * 0.86 + barrelLen * 0.5);
   const tipZ = -(bodyL * 0.86 + barrelLen + 0.03);
 
-  b.box('gun', bodyW, bodyH, bodyL, 0, 0.045 * s, bodyCenterZ);
+  b.plate('gun', bodyW, bodyH, bodyL, 0, 0.045 * s, bodyCenterZ);
   b.cyl('gun', 0.036 * s, barrelLen, 0, 0.05 * s, barrelCenterZ, Math.PI / 2, 0, 0);
   b.cyl('dark', 0.062 * s, 0.09 * s, 0, 0.05 * s, tipZ + 0.02, Math.PI / 2, 0, 0);
   b.box('dark', bodyW * 0.66, bodyH * 0.6, bodyL * 0.5, 0, 0.05 * s, -(bodyL * 0.86 + 0.1 * s));

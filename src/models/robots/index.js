@@ -20,6 +20,7 @@ import { createRobotPreview } from './preview.js';
 import {
   buildRobotRig as assembleRobotRig,
   createRobotBaseMaterials,
+  disposeRobotBaseMaterials,
   createRigMaterialSet,
   createUnitGeos,
   disposeUnitGeos,
@@ -66,7 +67,14 @@ export function buildRobotRig(def, rigMats, geos, hitGeo, hitMat) {
   return assembleRobotRig(def, rigMats, geos, hitGeo, hitMat, HOOKS[def.key] || {});
 }
 
-export { createUnitGeos, disposeUnitGeos, createRobotBaseMaterials, createRigMaterialSet, createRobotPreview };
+export {
+  createUnitGeos,
+  disposeUnitGeos,
+  createRobotBaseMaterials,
+  disposeRobotBaseMaterials,
+  createRigMaterialSet,
+  createRobotPreview,
+};
 
 /** Stage entries (id / kind / group / label / type / defaultPose) for the five chassis. */
 export const ROBOT_MODELS = [

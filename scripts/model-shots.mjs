@@ -56,6 +56,14 @@ console.log(`stage ready in ${((Date.now() - t0) / 1000).toFixed(1)}s (quality=$
 const models = await page.evaluate(() => window.__stage.models);
 
 function defaultSheet(model) {
+  if (model.kind === 'player') {
+    return [
+      { view: 'back', pose: 'idle' },
+      { view: 'three-quarter', pose: 'aim' },
+      { view: 'three-quarter', pose: 'reload_out' },
+      { view: 'three-quarter', pose: 'reload_rack' },
+    ];
+  }
   if (model.kind === 'robot') {
     return [
       { view: 'front', pose: 'base' },

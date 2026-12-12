@@ -1,367 +1,392 @@
 /**
- * ISLAND VILLAGE — V4 DRYING RACK (晾晒架).
- *
- * Bamboo-and-timber drying rack: two A-frame legs tied to a ridge pole, three
- * bamboo hanging poles, a sagging rope net, strings of dried fish and seaweed,
- * stone weights holding the net down and two woven baskets underneath.
- *
- * Conventions: metres, +Y up, front faces -Z; model bottom on y = 0.
- * Triangle budget (stage): 1,500–3,500.
+ * Coastal drying rack. Paired timber bents carry a laced bamboo bed, with fish
+ * and seaweed tied below it to dry in moving air. The feet sit at local y = 0.
  */
 import * as THREE from 'three';
 import { matrixFor } from '../../core.js';
 import { makeRNG } from '../../../utils.js';
-import { cylGeo, latheGeo, plateGeo, rockGeo, rodGeo, sphereGeo, torusGeo, tubeGeo } from '../detail.js';
-import { leafQuad } from './leaf-atlas.js';
-
-// ---------------------------------------------------------------------------
-// vertex-colour tinting
-// ---------------------------------------------------------------------------
-// The shared stone / soil / timber materials are declared `vertexColors: true`.
-// The stage batcher merges every piece of one material key into a single merged
-// geometry; a merged geometry WITHOUT a `color` attribute feeds the shader a
-// black default, which is why the isolated model stage showed the ruins as
-// burnt-black blocks. Every geometry handed to one of these keys therefore gets
-// an explicit colour attribute -- a flat per-piece tint that also breaks the
-// "one block cloned N times" look. (In-game the batcher re-bakes the attribute
-// into its own ground AO, so the geometry-side tint is the stage/authoring fix.)
-const VC_KEYS = new Set([
-  'mossStone', 'ruinStone', 'ruinStoneDark', 'stone', 'mud', 'leafLitter',
-  'beachSand', 'barkMoss', 'barkTrop', 'wood', 'woodDark', 'driftWood',
-  'jungleGrass', 'sand', 'sandDark', 'shoreRock',
-]);
-
-function vcHash(n, salt = 0) {
-  const v = Math.sin(n * 91.7 + salt * 311.7 + 17.3) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-/** Flat RGB tint written into a geometry's vertex-colour attribute. */
-function paintTint(geo, r, g, b) {
-  const n = geo.attributes.position.count;
-  const col = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    col[i * 3] = r;
-    col[i * 3 + 1] = g;
-    col[i * 3 + 2] = b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return geo;
-}
-
-/** Per-vertex tint from a callback `(x, y, z, i) => [r, g, b]` (wet bands, cracks). */
-function gradientTint(geo, fn) {
-  const pos = geo.attributes.position;
-  const col = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const c = fn(pos.getX(i), pos.getY(i), pos.getZ(i), i);
-    col[i * 3] = c[0];
-    col[i * 3 + 1] = c[1];
-    col[i * 3 + 2] = c[2];
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return geo;
-}
-
-/** Deterministic per-piece albedo jitter: 0.90...1.08 value + a warm/cool bias. */
-function tintAt(x, y, z, key) {
-  const n = vcHash(x * 12.7 + y * 7.3 + z * 5.1, 41);
-  const w = vcHash(z * 9.3 + x * 3.7 + y * 1.3, 42) - 0.5;
-  const base = key === 'mossStone' ? 0.93 : key === 'ruinStoneDark' ? 0.97 : 1.0;
-  const v = base * (0.9 + n * 0.18);
-  const warm = w * 0.06;
-  return [v * (1 + warm), v * (1 - warm * 0.2), v * (1 - warm)];
-}
-
-/** Ensure a vertex-tinted material key carries a colour attribute. */
-function prepareTint(geo, x = 0, y = 0, z = 0, key = '', tint = null) {
-  if (!VC_KEYS.has(key) || geo.attributes.color) return geo;
-  if (tint) {
-    if (typeof tint === 'function') gradientTint(geo, tint);
-    else paintTint(geo, tint[0], tint[1], tint[2]);
-  } else {
-    paintTint(geo, ...tintAt(x, y, z, key));
-  }
-  return geo;
-}
+import { latheGeo, plateGeo, rockGeo, torusGeo, tubeGeo } from '../detail.js';
 
 export const meta = { id: 'drying-rack', kind: 'world', group: 'village', label: '晾晒架 · DRYING RACK' };
 
-const TOP_Y = 2.2;       // bamboo hanging poles
-const HALF_X = 1.25;     // half span along the poles
-const APEX_Y = 2.42;     // ridge pole height
-const FOOT_Z = 0.72;     // A-frame foot spread
+const UP = new THREE.Vector3(0, 1, 0);
+const TAU = Math.PI * 2;
+const CROSSHEAD_Y = 2.085;
+const RIDGE_Y = 2.394;
+const RAIL_Y = 2.157;
+const RAIL_Z = [-0.455, -0.147, 0.15, 0.462];
 
-// ---------------------------------------------------------------------------
-// Local batcher helper
-// ---------------------------------------------------------------------------
-function gfx(ctx, base) {
-  const add = (key, geo, mx) => {
-    // per-piece colour tint: a merged vertex-coloured batch without a `color`
-    // attribute renders black in the stage preview; the tint also breaks up the
-    // "same board repeated" look of the walls and roofs.
-    prepareTint(geo, mx ? mx.elements[12] : 0, mx ? mx.elements[13] : 0, mx ? mx.elements[14] : 0, key);
-    ctx.batcher.add(key, geo, mx ? base.clone().multiply(mx) : base);
-    geo.dispose();
-  };
-  return {
-    frame(x, y, z, ry = 0) {
-      return gfx(ctx, base.clone().multiply(matrixFor(x, y, z, 0, ry, 0)));
-    },
-    plate(key, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0, opts) {
-      add(key, plateGeo(w, h, d, opts), matrixFor(x, y, z, rx, ry, rz));
-    },
-    cyl(key, rTop, rBottom, h, x, y, z, rx = 0, ry = 0, rz = 0, opts) {
-      add(key, cylGeo(rTop, rBottom, h, opts), matrixFor(x, y, z, rx, ry, rz));
-    },
-    lathe(key, profile, x, y, z, rx = 0, ry = 0, rz = 0, opts) {
-      add(key, latheGeo(profile, opts), matrixFor(x, y, z, rx, ry, rz));
-    },
-    rod(key, ax, ay, az, bx, by, bz, r, opts) {
-      add(key, rodGeo(ax, ay, az, bx, by, bz, r, opts));
-    },
-    ring(key, R, r, x, y, z, rx = 0, ry = 0, rz = 0, opts) {
-      add(key, torusGeo(R, r, opts), matrixFor(x, y, z, rx, ry, rz));
-    },
-    ball(key, r, x, y, z, rx = 0, ry = 0, rz = 0, opts = {}) {
-      add(key, sphereGeo(r, opts), matrixFor(x, y, z, rx, ry, rz, opts.sx ?? 1, opts.sy ?? 1, opts.sz ?? 1));
-    },
-    rock(key, r, x, y, z, opts) {
-      add(key, rockGeo(r, opts), matrixFor(x, y, z));
-    },
-    tube(key, pts, r, opts) {
-      add(key, tubeGeo(pts, r, opts));
-    },
-    /** Alpha leaf card (kelp strips use the long banana cell). */
-    leaf(key, w, h, cell, x, y, z, rx = 0, ry = 0, rz = 0, opts) {
-      add(key, leafQuad(w, h, cell, opts), matrixFor(x, y, z, rx, ry, rz));
-    },
-  };
-}
+const fishBack = new THREE.Color(0x565b49);
+const fishBelly = new THREE.Color(0xc8b897);
+const finWarm = new THREE.Color(0x786952);
+const finRays = new THREE.Color(0xaa9468);
 
-// ---------------------------------------------------------------------------
-// Public builders
-// ---------------------------------------------------------------------------
+const point = (x, y, z) => new THREE.Vector3(x, y, z);
+
 export function build(ctx) {
-  island(ctx).dryingRacks = [{ x: 0, z: 0, ry: 0, s: 1 }];
-  buildRacks(ctx);
+  buildRack(ctx, {}, ctx.stage === true, 6310);
 }
 
 export function buildWorld(ctx) {
-  buildRacks(ctx);
+  const items = ctx.data.layout.island?.dryingRacks ?? [];
+  items.forEach((item, index) => buildRack(ctx, item, ctx.stage === true, 6310 + index * 43));
 }
 
-function island(ctx) {
-  const L = ctx.data.layout;
-  L.island = L.island || {};
-  return L.island;
-}
-
-function buildRacks(ctx) {
-  const items = island(ctx).dryingRacks || [];
-  if (!items.length) return;
-  const hi = ctx.stage === true;
-  items.forEach((item, i) => buildRack(ctx, item, hi, 6310 + i * 43));
-}
-
-// ---------------------------------------------------------------------------
-// One rack
-// ---------------------------------------------------------------------------
-function buildRack(ctx, item, hi, seed) {
-  const s = item.s ?? 1;
-  const g = gfx(ctx, matrixFor(item.x ?? 0, item.y ?? 0, item.z ?? 0, 0, item.ry ?? 0, 0, s, s, s));
+function buildRack(ctx, item, preview, seed) {
+  const scale = item.s ?? 1;
+  const root = matrixFor(item.x ?? 0, item.y ?? 0, item.z ?? 0, 0, item.ry ?? 0, 0, scale, scale, scale);
   const rng = makeRNG(seed);
-  const j = (a) => (rng() * 2 - 1) * a;
+  function add(key, geo, local, opts) {
+    ctx.batcher.add(key, geo, local ? root.clone().multiply(local) : root, opts);
+    geo.dispose();
+  }
+  function catchPart(geo, local) {
+    // This shared, untextured matte material takes colour from the skin and fins.
+    add('rackCatch', geo, local, { material: ctx.materials.fallenFungus, collide: false });
+  }
 
-  // ------------------------------------------------------------- A-frame legs
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const lx = sx * HALF_X;
-      const footX = lx + sx * 0.16;
-      const footZ = sz * FOOT_Z;
-      // leaning timber leg
-      g.rod('wood', footX, 0.02, footZ, lx, APEX_Y, 0, 0.055, { radial: 5, tile: 1.2 });
-      // foot stone
-      g.rock('mossStone', 0.14, footX, 0.11, footZ, { detail: 1, seed: 9 + Math.round(footX * 10 + footZ), flatten: 0.5, tile: 1.3 });
-      // short cross-foot sill on the ground
-      if (sz < 0) {
-        g.plate('woodDark', 0.1, 0.1, FOOT_Z * 2, sx * HALF_X, 0.06, 0, 0, 0, 0, { bevel: 0.008, tile: 1.1 });
+  buildFrame(add, rng, preview);
+  laceBed(add, preview);
+
+  for (const [i, [x, pole, drop, size, yaw]] of [
+    [-0.96, 0, 0.255, 0.83, -0.25],
+    [0.04, 1, 0.38, 1.00, 0.12],
+    [0.86, 0, 0.30, 0.93, 0.51],
+    [0.52, 3, 0.23, 0.79, -0.28],
+  ].slice(0, preview ? 4 : 3).entries()) {
+    const z = RAIL_Z[pole];
+    const p = point(x + (rng() - 0.5) * 0.044, RAIL_Y - drop, z);
+    const matrix = matrixFor(p.x, p.y, p.z, 0.07 * (i - 1), yaw, 0.10 - i * 0.077, size, size, size);
+    const tail = point(0, 0.11, 0).applyMatrix4(matrix);
+    hanger(add, p.x, z, tail);
+    fish(catchPart, matrix, preview, i);
+  }
+  for (const [x, pole, length, width, yaw, hue] of [
+    [-0.63, 1, 0.54, 0.113, 0.19, 0x76855d],
+    [-0.29, 0, 0.47, 0.098, -0.50, 0x7e7650],
+    [0.34, 0, 0.58, 0.127, 0.37, 0x647952],
+    [1.01, 2, 0.51, 0.103, -0.14, 0x78855a],
+  ].slice(0, preview ? 4 : 3)) {
+    const z = RAIL_Z[pole];
+    const end = point(x, RAIL_Y - 0.105, z - 0.019);
+    hanger(add, x, z, end);
+    seaweed(catchPart, end, length, width, yaw, hue);
+  }
+
+  basket(add, -0.63, 0.16, 0.94, -0.37, preview);
+  basket(add, 0.73, -0.29, 1.03, 0.62, preview);
+  fish(catchPart, matrixFor(0.71, 0.09, -0.31, Math.PI / 2, 0.55, 0.19, 0.64, 0.64, 0.64), false, 1);
+  bamboo(add, point(1.45, 0.013, -0.53), point(1.26, 1.28, -0.38), 0.021,
+    0.15, new THREE.Color(0xd7d2a5), false);
+  const coil = [point(-0.16, 0.012, -0.49), point(-0.21, 0.013, -0.50)];
+  for (let i = 0; i <= 15; i++) {
+    const t = i / 15;
+    const a = t * TAU * 2.25;
+    const r = 0.126 - t * 0.065;
+    coil.push(point(-0.365 + r * Math.cos(a), 0.014 + 0.01 * t, -0.54 + r * Math.sin(a) * 0.76));
+  }
+  rope(add, coil, 0.01, preview ? 19 : 15);
+}
+
+function sectionMatrix(start, end) {
+  const axis = new THREE.Vector3().subVectors(end, start).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(UP, axis);
+  return new THREE.Matrix4().makeRotationFromQuaternion(q).setPosition(start);
+}
+
+function tint(geo, colorAt) {
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) colorAt(pos.getX(i), pos.getY(i), pos.getZ(i)).toArray(colors, i * 3);
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
+function timber(add, start, end, width, depth, shade, uvOffset) {
+  const height = start.distanceTo(end);
+  const geo = plateGeo(width, height, depth, { bevel: 0.011 });
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const taper = 1 - 0.17 * (pos.getY(i) / height + 0.5);
+    pos.setXYZ(i, pos.getX(i) * taper, pos.getY(i), pos.getZ(i) * taper);
+  }
+  geo.computeVertexNormals();
+  const normals = geo.attributes.normal;
+  const uCenter = (Math.floor(uvOffset * 4) + 0.5) / 4;
+  for (let i = 0; i < pos.count; i++) {
+    // The wood atlas has four boards across U. Each timber stays inside one
+    // board and keeps V along the grain, including its sides and bevels.
+    const x = pos.getX(i);
+    const y = pos.getY(i) / height;
+    const z = pos.getZ(i);
+    const nx = normals.getX(i);
+    const ny = normals.getY(i);
+    const nz = normals.getZ(i);
+    const across = Math.abs(nx) > Math.abs(nz) ? z * Math.sign(nx) : x * -Math.sign(nz);
+    if (Math.abs(ny) > 0.8) uv.setXY(i, uCenter + x * 1.18, 0.48 + z * 1.18);
+    else uv.setXY(i, uCenter + across * 1.18, 0.48 + y * 0.83 + uvOffset * 0.04);
+  }
+  const color = new THREE.Color().setRGB(shade, shade * 0.94, shade * 0.81);
+  const shaded = new THREE.Color();
+  tint(geo, (x, y, z) => shaded.copy(color).multiplyScalar(
+    1 - 0.26 * Math.max(0, 1 - (start.y + y + height / 2) / 0.30) + 0.03 * Math.sign(z + x),
+  ));
+  geo.translate(0, height / 2, 0);
+  add('wood', geo, sectionMatrix(start, end));
+}
+
+function bamboo(add, start, end, radius, phase, color, detailed) {
+  const length = start.distanceTo(end);
+  const top = radius * 0.91;
+  const lip = radius * 0.76;
+  // Open sawn ends with a recessed septum. The node centres line up with the atlas bands.
+  const recess = Math.min(0.032, radius * 0.85);
+  const profile = detailed ? [[0, recess], [lip, recess], [lip, 0], [radius, 0]]
+    : [[0, recess], [lip, 0], [radius, 0]];
+  if (detailed) {
+    for (let y = 0.30 - phase; y < length - 0.032; y += 0.30) {
+      const r = THREE.MathUtils.lerp(radius, top, y / length);
+      profile.push([r * 1.12, y], [r, y + 0.014]);
+    }
+  }
+  profile.push([top, length], [top * 0.76, length]);
+  if (detailed) profile.push([top * 0.76, length - recess]);
+  profile.push([0, length - recess]);
+  const segments = detailed ? 8 : 6;
+  const geo = latheGeo(profile, { segments });
+  const uv = geo.attributes.uv;
+  const pos = geo.attributes.position;
+  const colors = [];
+  const shade = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const row = i % profile.length;
+    const [r, y] = profile[row];
+    const inside = detailed ? row < 2 || row >= profile.length - 2 : r === 0;
+    const cut = row === (detailed ? 2 : 1) || row === profile.length - (detailed ? 3 : 2);
+    uv.setXY(i, uv.getX(i), (y + phase) / 1.2);
+    shade.copy(color).multiplyScalar(inside ? 0.41 : cut ? 1.12 : 1);
+    if (r === 0) shade.multiplyScalar(0.67);
+    colors.push(shade.r, shade.g, shade.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  add('bambooCulm', geo, sectionMatrix(start, end), { surface: 'wood', bakeAO: true });
+}
+
+function rope(add, points, radius, steps) {
+  add('rope', tubeGeo(points, radius, { tubularSeg: steps, radialSeg: 3, tile: 0.17 }));
+}
+
+function binding(add, x, y, z, axis, rx, ry, turns) {
+  const points = [];
+  const steps = Math.ceil(turns * 6);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const a = t * turns * TAU + 0.72;
+    const lateral = (t - 0.5) * turns * 0.018;
+    const bend = rx * Math.cos(a);
+    points.push(point(x + (axis === 'x' ? lateral : bend), y + ry * Math.sin(a),
+      z + (axis === 'x' ? bend : lateral)));
+  }
+  const end = points.at(-1);
+  points.push(point(end.x + 0.012, end.y - 0.027, end.z - 0.015));
+  rope(add, points, 0.007, steps + 1);
+}
+
+function buildFrame(add, rng, preview) {
+  const cane = new THREE.Color(0xece6b6);
+  bamboo(add, point(-1.375, RIDGE_Y, 0), point(1.374, RIDGE_Y - 0.011, 0.005),
+    0.049, 0.116, cane, preview);
+
+  for (const side of [-1, 1]) {
+    const crossX = side * 1.15;
+    const legAt = [];
+    for (const depth of [-1, 1]) {
+      const footX = side * 1.354 + (rng() - 0.5) * 0.025;
+      const footZ = depth * 0.699;
+      const rock = rockGeo(0.128, { detail: preview ? 1 : 0, flatten: 0.39, seed: Math.floor(rng() * 1200), tile: 0.81 });
+      rock.computeBoundingBox();
+      const { min, max } = rock.boundingBox;
+      const rockTint = new THREE.Color().setRGB(0.83, 0.85, 0.75);
+      tint(rock, () => rockTint);
+      add('mossStone', rock, matrixFor(footX, -min.y, footZ, 0, rng() * TAU));
+      const foot = point(footX, max.y - min.y - 0.018, footZ);
+      const apex = point(crossX + side * 0.065, 2.42 + (rng() - 0.65) * 0.025, depth * 0.063);
+      timber(add, foot, apex, 0.112 + rng() * 0.013, 0.117, 0.78 + rng() * 0.27, rng());
+      legAt.push(y => foot.clone().lerp(apex, (y - foot.y) / (apex.y - foot.y)));
+
+      const shoulder = legAt.at(-1)(1.71);
+      timber(add, point(shoulder.x - side * 0.042, shoulder.y, shoulder.z),
+        point(crossX - side * 0.36, RAIL_Y - 0.042, RAIL_Z[depth < 0 ? 1 : 2] + depth * 0.021),
+        0.052, 0.067, 0.75, rng());
+      const crossing = legAt.at(-1)(CROSSHEAD_Y);
+      binding(add, crossX + side * 0.035, CROSSHEAD_Y, crossing.z, 'z', 0.096, 0.061, preview ? 1.55 : 1.1);
+    }
+    bamboo(add, point(crossX, CROSSHEAD_Y, -0.556), point(crossX, CROSSHEAD_Y + 0.007, 0.561),
+      0.047, 0.105, cane, false);
+
+    const braces = legAt.map(at => at(0.98));
+    const crossTieStart = braces[0].clone().add(point(-side * 0.062, 0, -0.045));
+    const crossTieEnd = braces[1].clone().add(point(-side * 0.062, 0.025, 0.04));
+    timber(add, crossTieStart, crossTieEnd, 0.08, 0.05, 0.91, rng());
+    for (const brace of braces) {
+      binding(add, brace.x - side * 0.029, brace.y, brace.z, 'z', 0.082, 0.052, 1.1);
+    }
+
+    // Figure-eight lashing over the ridge and behind both splayed timber tops.
+    const x = crossX + side * 0.056;
+    rope(add, [point(x - 0.053, 2.346, -0.106), point(x - 0.061, 2.432, -0.066),
+      point(x - 0.028, 2.451, -0.011), point(x + 0.046, 2.426, 0.065), point(x + 0.062, 2.334, 0.105),
+      point(x - 0.025, 2.304, 0.109), point(x - 0.041, 2.350, 0.095), point(x + 0.048, 2.442, 0.045),
+      point(x + 0.056, 2.447, -0.031), point(x + 0.045, 2.373, -0.096), point(x + 0.012, 2.304, -0.104)],
+    0.01, preview ? 17 : 12);
+  }
+
+  for (const [i, z] of RAIL_Z.entries()) {
+    const height = RAIL_Y + (i - 1.5) * 0.003;
+    bamboo(add, point(-1.30 + (i % 3) * 0.019, height, z), point(1.28 + i * 0.012, height + 0.003, z + 0.008),
+      i === 0 || i === 3 ? 0.032 : 0.029, 0.067 + i * 0.045, cane, false);
+    for (const x of [-1.15, 1.15]) {
+      binding(add, x, (CROSSHEAD_Y + height) * 0.5, z + 0.004, 'x', 0.048, 0.078,
+        preview && i % 3 === 0 ? 1.45 : 1.05);
+    }
+  }
+}
+
+function laceBed(add, preview) {
+  const count = preview ? 9 : 6;
+  for (let i = 0; i < count; i++) {
+    const x = -1.10 + (i + 0.3) * 2.20 / count;
+    rope(add, [point(x, 2.124, -0.464), point(x, 2.163, -0.484), point(x, 2.19, -0.449),
+      point(x + 0.023, 2.175, RAIL_Z[1]), point(x - 0.008, 2.182, RAIL_Z[2]),
+      point(x, 2.196, 0.455), point(x, 2.163, 0.498), point(x + 0.014, 2.13, 0.473)], 0.004, preview ? 8 : 6);
+  }
+  for (const z of [-0.307, 0.006, 0.31]) {
+    rope(add, [point(-1.159, 2.156, z), point(-1.101, 2.188, z), point(0, 2.168, z - 0.011),
+      point(1.109, 2.185, z), point(1.153, 2.146, z)], 0.0042, 6);
+  }
+}
+
+function hanger(add, x, z, end) {
+  rope(add, [point(x - 0.021, RAIL_Y - 0.035, z - 0.02), point(x - 0.005, RAIL_Y + 0.022, z - 0.023),
+    point(x + 0.007, RAIL_Y + 0.035, z), point(x + 0.01, RAIL_Y + 0.006, z + 0.031),
+    point(x + 0.004, RAIL_Y - 0.036, z + 0.016), end], 0.005, 7);
+}
+
+function coloredMesh(positions, indices, colors) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(positions.length / 3 * 2), 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function fish(add, matrix, preview, variation) {
+  const profile = [
+    [-0.191, 0.008, 0.005], [-0.165, 0.032, 0.016], [-0.105, 0.054, 0.022],
+    [-0.029, 0.064, 0.02], [0.051, 0.047, 0.015], [0.109, 0.016, 0.008], [0.124, 0.012, 0.007],
+  ];
+  const pos = [];
+  const faces = [];
+  const colors = [];
+  const sides = 6;
+  const shade = new THREE.Color();
+  for (const [i, [y, halfWidth, thickness]] of profile.entries()) {
+    for (let j = 0; j < sides; j++) {
+      const angle = j / sides * TAU;
+      const x = Math.cos(angle);
+      pos.push(halfWidth * x + 0.011 * Math.sin(i * 0.69 + variation), y, thickness * Math.sin(angle));
+      shade.copy(fishBack).lerp(fishBelly, (x + 1) * 0.49);
+      shade.multiplyScalar(0.82 + (i % 2) * 0.15 + Math.abs(Math.sin(angle)) * 0.12).toArray(colors, colors.length);
+      if (i < profile.length - 1) {
+        const a = i * sides + j;
+        const b = i * sides + (j + 1) % sides;
+        faces.push(a, a + sides, b, b, a + sides, b + sides);
       }
-      // rope lashing where the leg meets the ridge pole
-      g.ring('rope', 0.07, 0.016, lx, APEX_Y - 0.08, sz * 0.06, Math.PI / 2, 0, 0, {
-        radialSeg: 4,
-        tubularSeg: 6,
-        tile: 0.5,
-      });
-      // knee brace
-      g.rod('woodDark', lx, APEX_Y - 0.06, 0, footX, APEX_Y * 0.62, footZ * 0.62, 0.035, { radial: 4, tile: 1.0 });
     }
   }
-  // ridge pole + lower cross rail
-  g.cyl('bamboo', 0.045, 0.045, HALF_X * 2 + 0.22, 0, APEX_Y, 0, 0, 0, Math.PI / 2, { radial: 7, tile: 1.2 });
-  g.cyl('bamboo', 0.035, 0.035, HALF_X * 2 + 0.1, 0, APEX_Y - 0.34, 0, 0, 0, Math.PI / 2, { radial: 6, tile: 1.1 });
-  // ends of the ridge pole lashed down
-  for (const sx of [-1, 1]) {
-    g.ring('rope', 0.065, 0.016, sx * (HALF_X + 0.06), APEX_Y, 0, 0, Math.PI / 2, 0, {
-      radialSeg: 4,
-      tubularSeg: 6,
-      tile: 0.5,
-    });
-  }
-  // horizontal stretchers between the legs of each A-frame hold the rack square.
-  // The old rail floated between the two frames and read as passing through the
-  // legs; now it spans the actual leg surfaces at that height (audit D-20).
-  for (const sx of [-1, 1]) {
-    const lx = sx * HALF_X;
-    const y = 1.04;
-    const legX = lx + sx * 0.16 * (1 - y / APEX_Y);
-    const legZ = FOOT_Z * (1 - y / APEX_Y);
-    g.rod('bamboo', legX, y, -legZ, legX, y, legZ, 0.03, { radial: 5, tile: 1.0 });
-    // rope lashing at both ends
-    for (const sz of [-1, 1]) {
-      g.ring('rope', 0.045, 0.013, legX, y, sz * legZ, 0, 0, Math.PI / 2, {
-        radialSeg: 4,
-        tubularSeg: 5,
-        tile: 0.05,
-      });
-    }
-  }
+  add(coloredMesh(pos, faces, colors), matrix);
 
-  // ------------------------------------------------------- hanging poles + net
-  const poleZ = [-0.42, -0.14, 0.14, 0.42];
-  for (const pz of poleZ) {
-    g.cyl('bamboo', 0.028, 0.028, HALF_X * 2, 0, TOP_Y, pz, 0, 0, Math.PI / 2, { radial: 5, tile: 1.0 });
-    // short vertical ties up to the ridge pole
-    for (const sx of [-1, 1]) {
-      g.cyl('rope', 0.011, 0.011, 0.24, sx * (HALF_X - 0.1), TOP_Y + 0.12, pz, 0, 0, 0, { radial: 4, tile: 0.6 });
+  // Thin fin fans with two independently lit surfaces.
+  function fin(root, edge) {
+    const p = [...root, ...edge.flat()];
+    const c = [...finWarm, ...edge.flatMap((_, i) => [...(i % 2 ? finWarm : finRays)])];
+    const f = [];
+    const back = edge.length + 1;
+    for (let i = 1; i < edge.length; i++) f.push(0, i, i + 1, back, back + i + 1, back + i);
+    add(coloredMesh([...p, ...p], f, [...c, ...c]), matrix);
+  }
+  fin([0.004, 0.109, 0], [[-0.02, 0.124, 0], [-0.057, 0.223, -0.006], [-0.023, 0.198, 0.005],
+    [0.003, 0.169, 0], [0.032, 0.204, 0.006], [0.055, 0.221, -0.004], [0.016, 0.125, 0]]);
+  fin([-0.047, 0.003, 0], [[-0.051, -0.064, 0.002], [-0.09, -0.033, -0.003],
+    [-0.091, 0.017, 0.002], [-0.057, 0.054, -0.001], [-0.034, 0.057, 0]]);
+  if (preview) {
+    for (const side of [-1, 1]) {
+      fin([0.012, -0.095, side * 0.021], [[0.015, -0.08, side * 0.025], [0.046, -0.018, side * 0.031],
+        [0.025, -0.028, side * 0.035], [0.001, -0.088, side * 0.023]]);
+      const eye = latheGeo([[0, 0.004], [0.006, 0.002], [0.0078, 0]], { segments: 5 });
+      const eyeShine = new THREE.Color(0x605b47);
+      const eyeRim = new THREE.Color(0x322d25);
+      tint(eye, (_, y) => y > 0.003 ? eyeShine : eyeRim);
+      eye.rotateX(side * Math.PI / 2).translate(0.007, -0.153, side * 0.018);
+      add(eye, matrix);
     }
   }
-  // sagging rope net between the outer poles
-  const netZ = [-0.46, -0.22, 0.02, 0.26, 0.5];
-  const netX = [-1.05, -0.35, 0.35, 1.05];
-  for (const pz of poleZ) {
-    g.tube('rope', [
-      new THREE.Vector3(-HALF_X + 0.1, TOP_Y - 0.03, pz),
-      new THREE.Vector3(0, TOP_Y - 0.12, pz + 0.01),
-      new THREE.Vector3(HALF_X - 0.1, TOP_Y - 0.03, pz),
-    ], 0.009, { tubularSeg: 5, radialSeg: 3, tile: 0.6 });
-  }
-  for (const nx of netX) {
-    // cross cords follow the sag between neighbouring poles
-    g.tube('rope', [
-      new THREE.Vector3(nx, TOP_Y - 0.035, -0.46),
-      new THREE.Vector3(nx, TOP_Y - 0.1, 0.02),
-      new THREE.Vector3(nx, TOP_Y - 0.035, 0.5),
-    ], 0.008, { tubularSeg: 5, radialSeg: 3, tile: 0.5 });
-  }
-  void netZ;
+}
 
-  // ------------------------------------------------------ fish + seaweed
-  // 2-3 dried fish: silver-grey spindle body, forked tail fin, dark eye, hanging
-  // cord over the net. The old "flat paper fish" read as bamboo slips (audit D-20).
-  const fish = hi ? 2 : 2;
-  for (let i = 0; i < fish; i++) {
-    const fx = -0.95 + i * 0.62 + j(0.05);
-    const fy = TOP_Y - 0.24 - (i % 2) * 0.05;
-    const fz = -0.26 + (i % 3) * 0.26 + j(0.03);
-    const yaw = 0.25 + j(0.4);
-    // body: spindle (squashed sphere) hanging nose-down
-    g.ball('metalDark', 0.085, fx, fy, fz, 0.12, yaw, 0, {
-      segW: 8, segH: 5, sx: 0.34, sy: 1.5, sz: 0.5, tile: 0.4,
-    });
-    // forked tail fin: two small plates fanned out at the top
-    for (const sd of [-1, 1]) {
-      g.plate('metalDark', 0.1, 0.075, 0.012, fx + Math.sin(yaw) * 0.01 + sd * 0.035, fy + 0.1, fz,
-        0.1, yaw, sd * 0.55, { bevel: 0.003, tile: 0.3 });
+function seaweed(add, start, length, width, yaw, hue) {
+  const pos = [];
+  const faces = [];
+  const colors = [];
+  const base = new THREE.Color(hue);
+  const edge = new THREE.Color(0x988e5e);
+  const widths = [0.12, 0.46, 0.80, 1.0, 0.74, 0.48, 0.025];
+  for (const [i, fullness] of widths.entries()) {
+    const t = i / (widths.length - 1);
+    for (const side of [-1, 0, 1]) {
+      const w = 0.5 * width * fullness * side * (1 + 0.22 * Math.sin(i * 2.7 + side));
+      const curl = 0.78 * Math.sin(t * 5.3 + yaw);
+      pos.push(w * Math.cos(curl) + Math.sin(t * 5) * width * 0.28,
+        -length * t + w * Math.sin(i * 1.61) * 0.34,
+        w * Math.sin(curl) + Math.abs(w) * 0.41 + Math.sin(i * 0.86) * 0.03 * t);
+      const shade = base.clone().lerp(edge, side === 0 ? 0.18 : 0.31 + 0.16 * Math.cos(i * 1.85 + side));
+      shade.multiplyScalar(0.90 + (i % 2) * 0.12).toArray(colors, colors.length);
     }
-    // eye dot + gill line
-    g.ball('dark', 0.013, fx - Math.cos(yaw) * 0.03, fy - 0.03, fz - Math.sin(yaw) * 0.05 - 0.03, 0, 0, 0, {
-      segW: 6, segH: 4, tile: 0.2,
-    });
-    g.plate('metalDark', 0.05, 0.012, 0.008, fx, fy - 0.02, fz - 0.04, 0, yaw, 0.9, { bevel: 0.002, tile: 0.2 });
-    // hanging cord up to the net
-    g.cyl('rope', 0.008, 0.008, 0.2, fx, fy + 0.32, fz, 0, 0, 0, { radial: 4, tile: 0.4 });
+    if (i < widths.length - 1) {
+      for (let j = 0; j < 2; j++) {
+        const a = i * 3 + j;
+        faces.push(a, a + 3, a + 1, a + 1, a + 3, a + 4);
+      }
+    }
   }
-  // 4 kelp strips: dark-green wavy ribbons (alpha leaves from the banana cell) hung
-  // over the poles — these replace the pale bamboo-slat "seaweed" (audit D-20)
-  const strips = hi ? 5 : 4;
-  for (let i = 0; i < strips; i++) {
-    const sx2 = -1.02 + i * 0.5 + j(0.05);
-    const z2 = poleZ[i % poleZ.length] + j(0.03);
-    const len = 0.5 + rng() * 0.32;
-    g.leaf(i % 3 === 0 ? 'broadleafDark' : 'broadleaf', 0.12 + rng() * 0.05, len, 'banana',
-      sx2, TOP_Y - 0.06 - len / 2, z2 + 0.015,
-      Math.PI + 0.16 + j(0.12), Math.PI / 2 + j(0.25), j(0.25), { bend: 0.03, droop: 0.05 });
-    // rope peg holding the strip over the pole
-    g.cyl('rope', 0.007, 0.007, 0.06, sx2, TOP_Y - 0.02, z2, Math.PI / 2, 0, 0, { radial: 4, tile: 0.3 });
-  }
-  // stone weights pinning the net edges
-  g.rock('ruinStoneDark', 0.11, -HALF_X + 0.16, TOP_Y - 0.05, 0.5, { detail: 1, seed: 21, flatten: 0.6, tile: 1.1 });
-  g.rock('ruinStoneDark', 0.09, HALF_X - 0.14, TOP_Y - 0.05, -0.46, { detail: 1, seed: 22, flatten: 0.6, tile: 1.1 });
-  // small shell / gourd hanging as a weight on a cord
-  g.ball('thatchDark', 0.06, 0.55, TOP_Y - 0.5, 0.5, 0, 0, 0, { segW: 7, segH: 5, sy: 1.2, tile: 0.5 });
-  g.cyl('rope', 0.008, 0.008, 0.4, 0.55, TOP_Y - 0.28, 0.5, 0, 0, 0, { radial: 4, tile: 0.4 });
+  // Both faces are lit independently on the twisted, thin blade.
+  const n = pos.length / 3;
+  const back = [];
+  for (let i = 0; i < faces.length; i += 3) back.push(n + faces[i], n + faces[i + 2], n + faces[i + 1]);
+  add(coloredMesh([...pos, ...pos], [...faces, ...back], [...colors, ...colors]),
+    matrixFor(start.x, start.y, start.z, 0.11, yaw, -0.03));
+}
 
-  // --------------------------------------------------------------- baskets
-  const basketX = [-0.62, 0.78];
-  for (let i = 0; i < basketX.length; i++) {
-    const bx = basketX[i];
-    const bz = i === 0 ? 0.12 : -0.28;
-    const sc = 0.92 + i * 0.06;
-    const baseY = 0.03;
-    const rimY = baseY + 0.3 * sc;
-    // woven basket body (the old smooth bamboo lathe read as a thermos flask)
-    g.lathe('woven', [
-      [0.02, 0],
-      [0.15 * sc, 0],
-      [0.19 * sc, 0.09 * sc],
-      [0.205 * sc, 0.24 * sc],
-      [0.19 * sc, 0.32 * sc],
-      [0.165 * sc, 0.32 * sc],
-    ], bx, baseY, bz, 0, j(0.5), 0, { segments: hi ? 10 : 8, tile: 0.7 });
-    // rim roll + horizontal weave bands
-    g.ring('rope', 0.205 * sc, 0.016, bx, baseY + 0.27 * sc, bz, Math.PI / 2, 0, 0, {
-      radialSeg: 4,
-      tubularSeg: 9,
-      tile: 0.5,
-    });
-    for (const by of [0.1, 0.19]) {
-      g.ring('rope', (0.19 + by * 0.06) * sc, 0.01, bx, baseY + by * sc, bz, Math.PI / 2, 0, 0, {
-        radialSeg: 3,
-        tubularSeg: 9,
-        tile: 0.4,
-      });
-    }
-    // vertical splints suggest the woven stakes
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 5) * Math.PI * 2 + j(0.2);
-      g.cyl('bamboo', 0.009, 0.009, 0.3 * sc, bx + Math.cos(a) * 0.2 * sc, baseY + 0.15 * sc,
-        bz + Math.sin(a) * 0.2 * sc, 0, 0, 0, { radial: 4, tile: 0.6 });
-    }
-    // two crossed bamboo strips as the carrying handle (replaces the plain rope arc)
-    g.rod('bamboo', bx - 0.17 * sc, rimY, bz, bx, baseY + 0.46 * sc, bz, 0.012, { radial: 4, tile: 0.6 });
-    g.rod('bamboo', bx + 0.17 * sc, rimY, bz, bx, baseY + 0.46 * sc, bz, 0.012, { radial: 4, tile: 0.6 });
-    g.ring('rope', 0.03, 0.008, bx, baseY + 0.46 * sc, bz, 0, 0, Math.PI / 2, {
-      radialSeg: 3,
-      tubularSeg: 5,
-      tile: 0.05,
-    });
-    // one dried fish inside the basket
-    g.ball('thatchDark', 0.05, bx + j(0.08), 0.03 + 0.3 * sc, bz + j(0.08), 0, j(0.6), 0, {
-      segW: 7,
-      segH: 5,
-      sx: 1.2,
-      sy: 0.6,
-      tile: 0.4,
-    });
+function basket(add, x, z, scale, yaw, preview) {
+  const m = matrixFor(x, 0, z, 0, yaw, 0, scale, scale, scale);
+  const wicker = latheGeo([
+    [0.003, 0], [0.146, 0], [0.164, 0.024], [0.214, 0.236],
+    [0.207, 0.294], [0.188, 0.294], [0.148, 0.023], [0.003, 0.023],
+  ], { segments: preview ? 14 : 10, tile: 0.51 });
+  add('woven', wicker, m);
+  const rim = torusGeo(0.201, 0.012, { radialSeg: 3, tubularSeg: preview ? 14 : 10, tile: 0.31 });
+  rim.rotateX(Math.PI / 2).translate(0, 0.292, 0);
+  add('rope', rim, m);
+  const handle = [];
+  for (let i = 0; i <= 8; i++) {
+    const a = i / 8 * Math.PI;
+    handle.push(point(0.188 * Math.cos(a), 0.265 + 0.206 * Math.sin(a), 0.023 * Math.sin(a * 2)));
   }
-
-  // ---------------------------------------------------------- ground dressing
-  for (let i = 0; i < (hi ? 6 : 3); i++) {
-    g.plate('leafLitter', 0.16 + rng() * 0.1, 0.014, 0.13 + rng() * 0.07,
-      -1.3 + rng() * 2.6, 0.02, -0.5 + rng() * 1.2, 0, rng() * Math.PI, j(0.04), { bevel: 0.003, tile: 0.9 });
+  add('rope', tubeGeo(handle, 0.013, { tubularSeg: preview ? 10 : 7, radialSeg: 3, tile: 0.29 }), m);
+  for (const side of preview ? [-1, 1] : []) {
+    const fasten = torusGeo(0.017, 0.0055, { radialSeg: 3, tubularSeg: 5, tile: 0.14 });
+    fasten.rotateX(Math.PI / 2).translate(side * 0.198, 0.287, 0);
+    add('rope', fasten, m);
   }
-  g.rock('mossStone', 0.13, -1.35, 0.1, -0.45, { detail: 1, seed: 31, flatten: 0.5, tile: 1.2 });
-  // spare bamboo leaning on the A-frame
-  g.cyl('bamboo', 0.026, 0.026, 1.3, -1.5, 0.6, -0.2, 0.1, 0.2, 0.22, { radial: 4, tile: 0.9 });
 }

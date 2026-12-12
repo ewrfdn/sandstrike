@@ -153,6 +153,23 @@
   color: var(--mpe-danger);
 }
 
+/* LOOK switch: GAME = shipping post stack, RAW = ungraded direct render */
+.mpe-btn--look {
+  min-width: 84px;
+  border-color: #2f3a3a;
+  color: var(--mpe-dim, #9aa6a6);
+}
+
+.mpe-btn--look.is-on {
+  border-color: #2f6f6a;
+  background: #10201f;
+  color: #7fe0d2;
+}
+
+.mpe-btn--look.is-on .mpe-btn-sub {
+  color: #b9f2ea;
+}
+
 .mpe-title {
   display: flex;
   align-items: baseline;
@@ -1280,6 +1297,51 @@
 .mpe-authored-row.is-removed .mpe-authored-row-status {
   border-color: #5a2a20;
   color: #ff9a86;
+}
+
+/* ORIGINAL OBJECTS: the removed objects live in a collapsed folder under the main list —
+   the list mirrors what the merged map actually shows (spec: MAP_EDITOR_V2_1_SPEC §2). */
+.mpe-authored-removed-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 5px;
+}
+
+.mpe-authored-removed-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px dashed #4a3320;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--mpe-dim);
+  font: inherit;
+  font-size: 9px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mpe-authored-removed-toggle:hover {
+  border-color: var(--mpe-line);
+  color: var(--mpe-ink);
+}
+
+.mpe-authored-row-status.is-removed {
+  border-color: #5a2a20;
+  color: #ff9a86;
+}
+
+.mpe-authored-removed-toggle-text {
+  flex: 1 1 auto;
+  letter-spacing: 0.04em;
+}
+
+.mpe-authored-list--removed {
+  max-height: 16vh;
+  opacity: 0.85;
 }
 
 .mpe-authored-row-name {

@@ -30,6 +30,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createMapEditorStage } from '../stage/map-editor-stage.js';
+import { resolveInitialLookMode } from '../stage/map-stage.js';
 import './MapEditor.css';
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -207,6 +208,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   // lookups; only the changed subset / selected record are mirrored into state.
   const [changedAuthored, setChangedAuthored] = useState([]);
   const [selectedAuthored, setSelectedAuthored] = useState(null);
+  // ORIGINAL OBJECTS list: only the objects that are still IN the merged map are listed by
+  // default; objects this overlay removes are tucked behind a collapsed "REMOVED" folder so
+  // the sidebar mirrors what the map actually shows (they can still be restored with ×).
+  const [showRemovedAuthored, setShowRemovedAuthored] = useState(false);
   const [status, setStatus] = useState(null);
   const [progress, setProgress] = useState(null);
   const [bootError, setBootError] = useState(null);
@@ -219,6 +224,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   // Drag & drop from the model library into the viewport (adds at the drop point).
   const [dragModelId, setDragModelId] = useState(null);
   const [dropActive, setDropActive] = useState(false);
+  // How the viewport is imaged: 'game' = shipping post stack (default), 'raw' = ungraded.
+  const [lookMode, setLookMode] = useState(resolveInitialLookMode);
+  const lookModeRef = useRef(lookMode);
+  lookModeRef.current = lookMode;
   const dragModelRef = useRef(null);
   const statusRef = useRef(null);
   /** Latest selection (readable from stage callbacks without stale closures). */
@@ -377,6 +386,9 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
     setModels(Array.isArray(stage.models) ? stage.models : []);
     refreshAuthored();
     stage.setActive(activeRef.current);
+    // Bootstrap the viewport look (the world is built later; the stage applies the
+    // mode to the pipeline as soon as the world exists).
+    stage.setLookMode?.(lookModeRef.current);
 
     return () => {
       aliveRef.current = false;
@@ -391,6 +403,11 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   useEffect(() => {
     stageRef.current?.setActive(active);
   }, [active]);
+
+  // LOOK toggle: GAME renders through src/render/look.js exactly like the game.
+  useEffect(() => {
+    stageRef.current?.setLookMode?.(lookMode);
+  }, [lookMode]);
 
   // Warn before a browser-level navigation with unsaved edits (dev-only page).
   useEffect(() => {
@@ -668,6 +685,10 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
   const authoredExtras = Number.isFinite(authoredCounts.extras) ? authoredCounts.extras : 0;
   const authoredRecord = selectedAuthored
     || (selectedAuthoredId ? changedAuthored.find((record) => record.id === selectedAuthoredId) || null : null);
+  // Sidebar mirror of the merged map: edited / extra copies are shown, removed objects only
+  // behind the collapsed REMOVED folder (they no longer exist in the map the editor renders).
+  const mergedAuthored = changedAuthored.filter((record) => !record.removed);
+  const removedAuthored = changedAuthored.filter((record) => record.removed);
   const authoredSupports = (authoredRecord && authoredRecord.supports) || {};
   const authoredIsRemoved = Boolean(authoredRecord && authoredRecord.removed);
   const authoredCanReset = Boolean(authoredRecord && isAuthoredChanged(authoredRecord));
@@ -701,6 +722,51 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
       : 'ORIGINAL'
     : '—';
 
+  /**
+   * One ORIGINAL OBJECTS row. Shared by the merged list and the collapsed REMOVED folder so
+   * both keep the same select / reset behaviour.
+   * @param {object} record authored summary from `stage.getAuthored()`
+   */
+  const renderAuthoredRow = (record) => {
+    const active = selected && selected.kind === 'authored' && selected.id === record.id;
+    return (
+      <li key={record.id}>
+        <button
+          type="button"
+          className={`mpe-authored-row${active ? ' on' : ''}${record.removed ? ' is-removed' : ''}`}
+          onClick={() => selectAuthored(record.id)}
+          title={`${record.label || record.categoryId} · ${record.id}`}
+          data-authored-id={record.id}
+          data-authored-status={authoredStatusLabel(record)}
+        >
+          <span className="mpe-authored-row-status">{authoredStatusLabel(record)}</span>
+          <span className="mpe-authored-row-text">
+            <span className="mpe-authored-row-name">{record.label || record.categoryId}</span>
+            <span className="mpe-authored-row-cat">{record.categoryId}</span>
+          </span>
+          <span className="mpe-authored-row-pos">
+            {record.supports?.height && Math.abs(Number(record.y) || 0) > 1e-6
+              ? `x ${fmt(record.x, 1)} · y ${fmt(record.y, 1)} · z ${fmt(record.z, 1)}`
+              : `x ${fmt(record.x, 1)} · z ${fmt(record.z, 1)}`}
+          </span>
+          <span
+            className="mpe-placed-del"
+            role="button"
+            tabIndex={-1}
+            aria-label={`Reset ${record.id}`}
+            title="RESET THIS OBJECT — drop the in-memory edit for this original object"
+            onClick={(event) => {
+              event.stopPropagation();
+              resetAuthored(record.id);
+            }}
+          >
+            ×
+          </span>
+        </button>
+      </li>
+    );
+  };
+
   return (
     <div className="mpe" data-testid="map-editor">
       {/* ------------------------------------------------------------------ */}
@@ -727,6 +793,17 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
           <span>{dirty ? 'UNSAVED' : 'SAVED'}</span>
           {lastSaveLabel && !dirty ? <span className="mpe-dirty-file" title={lastSaveTitle}>{lastSaveLabel}</span> : null}
         </div>
+        <button
+          type="button"
+          className={`mpe-btn mpe-btn--look${lookMode === 'game' ? ' is-on' : ''}`}
+          onClick={() => setLookMode((mode) => (mode === 'game' ? 'raw' : 'game'))}
+          disabled={!snapshot.ready}
+          aria-pressed={lookMode === 'game'}
+          data-testid="editor-look"
+          title="GAME = 与游戏同一条后期管线（bloom / 太阳光柱 / SSAO / 调色）；RAW = 直出无后期，仅用于调试"
+        >
+          LOOK <span className="mpe-btn-sub">{lookMode === 'game' ? 'GAME' : 'RAW'}</span>
+        </button>
         <button
           type="button"
           className="mpe-btn mpe-btn--revert"
@@ -901,47 +978,45 @@ export default function MapEditor({ mapId = null, active = true, quality = 'high
                 Click an original map model in the scene to edit it.
               </div>
             ) : (
-              <ul className="mpe-authored-list" data-testid="editor-authored-list">
-                {changedAuthored.map((record) => {
-                  const active = selected && selected.kind === 'authored' && selected.id === record.id;
-                  return (
-                    <li key={record.id}>
-                      <button
-                        type="button"
-                        className={`mpe-authored-row${active ? ' on' : ''}${record.removed ? ' is-removed' : ''}`}
-                        onClick={() => selectAuthored(record.id)}
-                        title={`${record.label || record.categoryId} · ${record.id}`}
-                        data-authored-id={record.id}
-                        data-authored-status={authoredStatusLabel(record)}
+              <>
+                {mergedAuthored.length > 0 ? (
+                  <ul className="mpe-authored-list" data-testid="editor-authored-list">
+                    {mergedAuthored.map((record) => renderAuthoredRow(record))}
+                  </ul>
+                ) : (
+                  <div className="mpe-empty mpe-authored-empty" data-testid="editor-authored-empty">
+                    当前地图里没有被修改的原有对象
+                    <br />
+                    No edited original model is present in the map right now.
+                  </div>
+                )}
+                {removedAuthored.length > 0 ? (
+                  <div className="mpe-authored-removed-group">
+                    <button
+                      type="button"
+                      className="mpe-authored-removed-toggle"
+                      aria-expanded={showRemovedAuthored}
+                      onClick={() => setShowRemovedAuthored((value) => !value)}
+                      title="已从地图中移除的对象（列表默认只显示当前地图里仍存在的对象）"
+                      data-testid="editor-authored-removed-toggle"
+                    >
+                      <span className="mpe-authored-row-status is-removed">REMOVED</span>
+                      <span className="mpe-authored-removed-toggle-text">
+                        {showRemovedAuthored ? '▾' : '▸'} 已移除对象 {fmtInt(removedAuthored.length)}
+                      </span>
+                      <span className="mpe-dim">{showRemovedAuthored ? '收起' : '展开 / 可恢复'}</span>
+                    </button>
+                    {showRemovedAuthored ? (
+                      <ul
+                        className="mpe-authored-list mpe-authored-list--removed"
+                        data-testid="editor-authored-removed-list"
                       >
-                        <span className="mpe-authored-row-status">{authoredStatusLabel(record)}</span>
-                        <span className="mpe-authored-row-text">
-                          <span className="mpe-authored-row-name">{record.label || record.categoryId}</span>
-                          <span className="mpe-authored-row-cat">{record.categoryId}</span>
-                        </span>
-                        <span className="mpe-authored-row-pos">
-                          {record.supports?.height && Math.abs(Number(record.y) || 0) > 1e-6
-                            ? `x ${fmt(record.x, 1)} · y ${fmt(record.y, 1)} · z ${fmt(record.z, 1)}`
-                            : `x ${fmt(record.x, 1)} · z ${fmt(record.z, 1)}`}
-                        </span>
-                        <span
-                          className="mpe-placed-del"
-                          role="button"
-                          tabIndex={-1}
-                          aria-label={`Reset ${record.id}`}
-                          title="RESET THIS OBJECT — drop the in-memory edit for this original object"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            resetAuthored(record.id);
-                          }}
-                        >
-                          ×
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                        {removedAuthored.map((record) => renderAuthoredRow(record))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
             )}
             <div className="mpe-authored-note">
               原始 JSON 不变 · 覆盖层写入 <b>edits.json</b>

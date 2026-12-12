@@ -1,44 +1,42 @@
 /**
  * JUNGLE TREE — F1 (see ISLAND_ASSETS.md §2.1).
  *
- * The 14 m emergent giant of the island canopy, rebuilt on the procedural tree kit
- * (`./tree/*`): a curved fluted bole braced by buttress plates, five arching limbs that
- * split into second-order limbs and twig tufts, a two-storey leaf canopy plus a
- * shell-filled crown silhouette, low drooping shade fans, hanging lianas / vines,
- * epiphyte fern copses and a litter ring — the same design as the shipped hand-authored
- * tree, but generated from a seed so the 63 map trees become 4 distinct variants.
+ * Wide-crowned island tree with low forks, ascending leaders and leaf sprays
+ * attached to the outer branches. Four seeds vary the proportions and branch layout.
  *
- * Rendering contract (per variant, 2 draw calls):
- *   wood  -> M.barkTrop (vertexColors: baked AO + moss tint), 1 InstancedMesh
- *   leaves-> M.vegLeaf  (vertexColors r=AO g=flex b=hue, atlas lib.canopy), 1 InstancedMesh
- * `makeInstanced` attaches the wind-synced customDepthMaterial to the leaf mesh.
+ * RUNTIME CONTRACT (P2 LOD, see ./tree/tree-lod.js):
+ *   L0 <28 m    wood + full-density cards (2 draws/variant)
+ *   L1 28-60 m  wood + reduced-density cards (2 draws/variant)
+ *   L2 60-150 m baked impostor billboard   (1 draw/variant, 2 tris/tree)
+ * The three layers are instanced on the same 63 tree instances and re-bucketed every
+ * frame from the camera; no geometry is rebuilt at runtime.
  *
- * Quality tiers (map build): ultra/high = 4 variants, medium = 3, low = 2, lowest = 1
- * (variant 0, ~800 cards, leaf shadows off). Card density scales per tier.
+ * The tree uses `M.jungleBark` for gray bark and `M.vegLeafCanopy` for matte leaves.
+ * Backlighting reads the canopy thickness attribute, and the shadow material
+ * shares the leaf cutouts and wind displacement.
  *
- * Stage build: one hero instance of variant 0 at full density, 12k-16k triangles.
+ * Quality tiers (map build): ultra/high = 4 variants, medium = 3, low = 2, lowest = 1.
+ * Card density scales per tier. Stage build: one hero instance, full density.
  *
- * Rules honoured here: metres, +Y up, base on y=0 within ±0.05, the trunk's near-ground
- * radius stays under 0.66 m (collision box 1.32 x 1.32 is fixed map data), every random
- * decision comes from a per-variant seeded makeRNG().
+ * Geometry uses metres, +Y up and a base on y=0. Surface roots taper away from
+ * the bole, which fits the authored collision footprint.
  */
 import { makeInstanced } from '../../core.js';
 import { clamp } from '../../../utils.js';
 import { isPreview } from '../detail.js';
 import { TREE_VARIANTS } from './tree/variants.js';
 import { buildTreeVariant } from './tree/build-variant.js';
+import { bakeImpostorAtlases, JungleTreeLod } from './tree/tree-lod.js';
 
 export const meta = { id: 'jungle-tree', kind: 'world', group: 'flora', label: '雨林巨树 · JUNGLE TREE' };
 
-/** Variants built per quality tier (draw calls = 2 per variant). */
+/** Variants built per quality tier (draw calls scale with the P2 LOD layers). */
 const VARIANT_COUNT = { ultra: 4, high: 4, medium: 3, low: 2, lowest: 1 };
 
-/**
- * Card-count multiplier per tier. Variant 0's full-density stage build is the
- * reference (≈4,300 cards): 0.63 => ≈2,700 cards, the map LOD asked for in
- * ISLAND_ASSETS §2.1 / gt-techniques §3.8.
- */
 const CARD_SCALE = { ultra: 0.63, high: 0.63, medium: 0.42, low: 0.28, lowest: 0.19 };
+
+/** Mid-distance trees preserve the same branch layout with fewer leaf sprays. */
+const MID_CARD_SCALE = 0.48;
 
 /** Preview builder (stage/WebUI): one hero instance, full density, variant 0 only. */
 export function build(ctx) {
@@ -71,38 +69,85 @@ function buildJungleTrees(ctx, preview) {
   if (!items.length) return;
 
   const M = ctx.materials;
+  const quality = ctx.quality || 'high';
+  const count = Math.max(1, Math.min(VARIANT_COUNT[quality] ?? 4, TREE_VARIANTS.length));
+  const density = CARD_SCALE[quality] ?? CARD_SCALE.high;
+
   if (preview || isPreview(ctx)) {
     // stage hero: one variant, full density, two buckets
     const { wood, leaves } = buildTreeVariant(TREE_VARIANTS[0], { lod: 'stage', density: 1 });
-    // Lead may expose an island-tuned, lighter bark material (`M.barkTropLight`);
-    // fall back to the shared one so the model builds either way.
-    const barkMat = M.barkTropLight || M.barkTrop;
+    const barkMat = M.jungleBark ?? M.barkTropLight ?? M.barkTrop;
     makeInstanced(ctx, wood, barkMat, items, 'jungle-tree-bark', 'wood', { seed: 73, castShadow: true });
-    makeInstanced(ctx, leaves, M.vegLeaf, items, 'jungle-tree-leaves', 'fabric', { seed: 71, castShadow: true });
+    makeInstanced(
+      ctx,
+      leaves,
+      M.vegLeafCanopy || M.vegLeaf,
+      items,
+      'jungle-tree-leaves',
+      'fabric',
+      { seed: 71, castShadow: true }
+    );
     return;
   }
 
-  const quality = ctx.quality || 'high';
-  const count = Math.min(VARIANT_COUNT[quality] ?? 4, TREE_VARIANTS.length);
-  const density = CARD_SCALE[quality] ?? CARD_SCALE.high;
-  // leaf shadows are the cheapest thing to drop on the lowest tier (keeps the main
-  // pass identical, just removes 1 variant from the shadow pass)
-  const leafShadow = quality !== 'lowest';
+  // ISOLATED single-instance build (dev-tools map editor "original map objects" layer).
+  // The editor rebuilds ONE original tree as its own THREE.Group outside the world update
+  // loop, so the per-frame JungleTreeLod below would never be updated: every layer would
+  // stay at `count 0 / visible false`, the group's Box3 would be empty and the tree would
+  // be invisible AND unpickable (the v2.1 editor contract needs a real bounding volume per
+  // authored object). Build one static map-LOD variant instead — same geometry recipe the
+  // pre-P2 map path used. The variant is the pristine `isolatedIndex % count` bucket, which
+  // approximates (does not exactly match) the runtime split: the game buckets the EDITED
+  // layout, where removed entries shift the index — cosmetic only, picking is unaffected.
+  if (ctx.isolated === true) {
+    const index = Math.abs(Math.trunc(Number(ctx.isolatedIndex) || 0));
+    const spec = TREE_VARIANTS[index % count] ?? TREE_VARIANTS[0];
+    const { wood, leaves } = buildTreeVariant(spec, { lod: 'map', density });
+    const barkMat = M.jungleBark ?? M.barkTropLight ?? M.barkTrop;
+    makeInstanced(ctx, wood, barkMat, items, 'jungle-tree-bark', 'wood', { seed: 73, castShadow: true });
+    makeInstanced(
+      ctx,
+      leaves,
+      M.vegLeafCanopy || M.vegLeaf,
+      items,
+      'jungle-tree-leaves',
+      'fabric',
+      { seed: 71, castShadow: true }
+    );
+    return;
+  }
 
+  const entries = [];
   for (let v = 0; v < count; v++) {
     const spec = TREE_VARIANTS[v];
-    // cardMul evens the four variants out to the same card budget (they have different
-    // pad/twig counts by design); without it the six-limbed variant would overshoot.
-    const { wood, leaves } = buildTreeVariant(spec, { lod: 'map', density: density * (spec.cardMul ?? 1) });
     // stable index%variant split: neighbouring trees in the layout always differ
     const bucket = [];
     for (let i = v; i < items.length; i += count) bucket.push(items[i]);
     if (!bucket.length) continue;
-    const name = `jungle-tree-${v}`;
-    makeInstanced(ctx, wood, M.barkTrop, bucket, `${name}-bark`, 'wood', { seed: 1103 + v * 37, castShadow: true });
-    makeInstanced(ctx, leaves, M.vegLeaf, bucket, `${name}-leaves`, 'fabric', {
-      seed: 2003 + v * 53,
-      castShadow: leafShadow,
+
+    // L1 has fewer, slightly larger sprays. Both distances share the same wood mesh.
+    const near = buildTreeVariant(spec, { lod: 'map', density });
+    const mid = buildTreeVariant(spec, {
+      lod: 'map',
+      density: density * MID_CARD_SCALE,
+      cardScale: 1.3,
+    });
+    mid.wood.dispose();
+
+    entries.push({
+      name: `jungle-tree-${v}`,
+      items: bucket,
+      wood: near.wood,
+      leaves: near.leaves,
+      leavesMid: mid.leaves,
+      stats: near.stats,
+      atlas: null,
     });
   }
+
+  // Load-time GPU bake of the impostor atlases (no external assets; deterministic).
+  const atlases = bakeImpostorAtlases(ctx, entries);
+  for (let i = 0; i < entries.length; i++) entries[i].atlas = atlases[i];
+
+  ctx.islandTrees = new JungleTreeLod(ctx, entries);
 }

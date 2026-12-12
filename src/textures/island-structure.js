@@ -22,16 +22,20 @@
 import { makeThatch } from './thatch.js';
 import { makeTropicalBark } from './tropical-bark.js';
 import { makeBamboo } from './bamboo.js';
-import { makeMossStone } from './moss-stone.js';
 import { bakeBedrock, rockTextureSet } from './bedrock.js';
+import { makeMossStone } from './moss-stone.js';
 import { makeWoven } from './woven-wall.js';
+import { makeFallenWood } from './fallen-wood.js';
 
 export function makeIslandStructureTextures(aniso, reg, lib) {
   lib.thatch = makeThatch(aniso, reg);
   lib.tropicalBark = makeTropicalBark(aniso, reg);
   lib.bamboo = makeBamboo(aniso, reg);
-  const base = bakeBedrock();
-  lib.bedrock = rockTextureSet(base, aniso, reg);
-  lib.mossStone = makeMossStone(aniso, reg, base);
+  lib.fallenWood = makeFallenWood(aniso, reg);
+  if (!lib.bedrock || !lib.mossStone) {
+    const base = bakeBedrock();
+    lib.bedrock ??= rockTextureSet(base, aniso, reg);
+    lib.mossStone ??= makeMossStone(aniso, reg, base);
+  }
   lib.woven = makeWoven(aniso, reg);
 }

@@ -31,8 +31,8 @@ export function makeSand(aniso, reg) {
     const v = y / HALF;
     for (let x = 0; x < HALF; x++) {
       const u = x / HALF;
-      const warp = Math.sin(u * TAU * 3 + Math.sin(v * TAU * 2) * 0.7) * 0.22 + Math.sin(v * TAU * 5 + u * TAU) * 0.06;
-      const ripple = Math.sin((v * 48 + warp * 3.2 + u * 2) * TAU);
+      const warp = Math.sin(u * TAU * 3 + Math.sin(v * TAU * 2) * 0.7) * 0.16 + Math.sin(v * TAU * 5 + u * TAU) * 0.04;
+      const ripple = Math.sin((v * 36 + warp * 2.2 + u * 2) * TAU);
       const n = tileFbm(u, v, 4, 71);
       const grain = hash2(x, y, 913) - 0.5;
       const h = ripple * 0.5 + 0.5;
@@ -101,8 +101,8 @@ export function makeSand(aniso, reg) {
 
   // ---- height / normal (512) ----
   const height = grayCanvas(HALF, (x, y, u, v) => {
-    const warp = Math.sin(u * TAU * 3 + Math.sin(v * TAU * 2) * 0.7) * 0.22 + Math.sin(v * TAU * 5 + u * TAU) * 0.06;
-    const ripple = Math.sin((v * 48 + warp * 3.2 + u * 2) * TAU);
+    const warp = Math.sin(u * TAU * 3 + Math.sin(v * TAU * 2) * 0.7) * 0.16 + Math.sin(v * TAU * 5 + u * TAU) * 0.04;
+    const ripple = Math.sin((v * 36 + warp * 2.2 + u * 2) * TAU);
     const n = tileFbm(u, v, 4, 71);
     return clamp(0.52 + ripple * 0.18 + (n - 0.5) * 0.55 + (hash2(x, y, 913) - 0.5) * 0.10, 0, 1);
   });
@@ -110,13 +110,13 @@ export function makeSand(aniso, reg) {
   // ---- roughness (512): dry sand is uniformly rough, crests slightly dusty ----
   const rough = grayCanvas(HALF, (x, y, u, v) => {
     const n = tileFbm(u, v, 3, 45);
-    const ripple = Math.sin((v * 48 + u * 2) * TAU);
+    const ripple = Math.sin((v * 36 + u * 2) * TAU);
     return clamp(0.90 + n * 0.06 + ripple * 0.015, 0, 1);
   });
 
   return {
     map: reg(textureFromCanvas(albedo, { aniso, repeat: 1 })),
-    normalMap: reg(normalFromHeightCanvas(height, 2.2, aniso)),
+    normalMap: reg(normalFromHeightCanvas(height, 1.8, aniso)),
     roughnessMap: reg(textureFromCanvas(rough, { srgb: false, aniso })),
   };
 }

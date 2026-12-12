@@ -21,7 +21,7 @@
  * imports it directly.
  */
 import { MAP_SOURCES, DEFAULT_MAP_ID } from '../../config/maps/index.js';
-import { shoreProfile } from '../island-shore.js';
+import { shoreProfile } from '../maps/island/island-shore.js';
 import {
   MAP_FORMAT,
   MAP_FORMAT_ISLAND,

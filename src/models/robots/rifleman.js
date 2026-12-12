@@ -187,19 +187,19 @@ function rod(b, key, seg, r, x1, y1, z1, x2, y2, z2) {
   b._push(key, b.geos['rifleCyl' + seg], _mat4.clone());
 }
 
-/** Hex bolt head with a slot across it. */
+/** Bolt head with a dark slot on both mounting orientations. */
 function bolt(b, key, r, depth, x, y, z, rx = 0, ry = 0, rz = 0) {
   primitives(b);
   b.cyl(key, r, depth, x, y, z, rx, ry, rz, 'rifleCyl8');
   _euler.set(rx, ry, rz);
   _quat.setFromEuler(_euler);
   _dir.set(0, 1, 0).applyQuaternion(_quat);
-  _mat4.compose(
-    _pos.set(x + _dir.x * depth * 0.22, y + _dir.y * depth * 0.22, z + _dir.z * depth * 0.22),
-    _quat,
-    _scl.set(r * 1.9, depth * 0.5, r * 0.42),
-  );
-  b._push('trim', b.geos.box, _mat4.clone());
+  for (const side of [-1, 1]) {
+    const cap = side * depth * 0.5;
+    _pos.set(x + _dir.x * cap, y + _dir.y * cap, z + _dir.z * cap);
+    _mat4.compose(_pos, _quat, _scl.set(r * 1.35, depth * 0.12, r * 0.28));
+    b._push('dark', b.geos.box, _mat4.clone());
+  }
 }
 
 /** Row of small slats (cooling vents, grilles, rails) stepping along a direction. */
@@ -313,11 +313,12 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
     const py = M.shoulderY;
     cylN(b, 'trim', 16, cw * 0.1, 0.026, px + side * cw * 0.05, py - 0.03, 0);
     plate(b, 'armor', cw * 0.34, cd * 0.62, ch * 0.1, px, py + ch * 0.17, 0, HALF, 0, side * 0.16);
-    plate(b, 'armor', cw * 0.36, cd * 0.7, ch * 0.11, px + side * cw * 0.03, py + ch * 0.07, 0, HALF, 0, side * 0.32);
+    plate(b, 'gun', cw * 0.36, cd * 0.7, ch * 0.11, px + side * cw * 0.03, py + ch * 0.07, 0, HALF, 0, side * 0.32);
     plate(b, 'armor', cw * 0.3, cd * 0.56, ch * 0.09, px + side * cw * 0.06, py - ch * 0.04, 0, HALF, 0, side * 0.5);
     plate(b, 'trim', cw * 0.36, cd * 0.62, 0.02, px + side * cw * 0.03, py + ch * 0.12, 0, HALF, 0, side * 0.28);
     plate(b, 'trim', 0.018, cd * 0.5, ch * 0.05, px + side * cw * 0.17, py - ch * 0.02, 0, HALF, 0, side * 0.42);
-    b.box('accent', 0.03, 0.012, 0.014, px + side * cw * 0.02, py + ch * 0.2, -cd * 0.3);
+    plate(b, 'dark', cw * 0.16, ch * 0.045, 0.021, px, py + ch * 0.17, -cd * 0.31, 0, 0, side * 0.12);
+    b.box('accent', cw * 0.12, 0.012, 0.009, px, py + ch * 0.17, -cd * 0.338, 0, 0, side * 0.12);
     bolt(b, 'trim', 0.016, 0.014, px, py + ch * 0.21, -cd * 0.24, HALF, 0, 0);
     bolt(b, 'trim', 0.014, 0.012, px + side * cw * 0.08, py + ch * 0.1, cd * 0.26, HALF, 0, 0);
     // shoulder piston to the upper arm
@@ -350,9 +351,11 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
   plate(b, 'trim', 0.05, ch * 0.07, cd * 0.16, cw * 0.37, cy + ch * 0.34, cd * 0.24, 0.1, 0, -0.6);
   rod(b, 'dark', 12, 0.018, cw * 0.37, cy + ch * 0.33, cd * 0.22, cw * 0.43, cy + ch * 0.19, cd * 0.08);
   // rear radiator grille + warning stripes
-  plate(b, 'dark', cw * 0.42, ch * 0.26, 0.03, 0, cy - ch * 0.32, cd * 0.55);
-  slatRow(b, 'trim', 5, cw * 0.32, 0.016, 0.02, 0, cy - ch * 0.32, cd * 0.58, 0, 0.036, 0);
+  plate(b, 'gun', cw * 0.48, ch * 0.28, 0.062, 0, cy - ch * 0.32, cd * 0.51);
+  plate(b, 'dark', cw * 0.38, ch * 0.24, 0.024, 0, cy - ch * 0.32, cd * 0.574);
+  slatRow(b, 'trim', 5, cw * 0.31, 0.012, 0.028, 0, cy - ch * 0.32, cd * 0.616, 0, 0.034, 0, -0.32);
   for (const side of [-1, 1]) {
+    bolt(b, 'trim', 0.009, 0.009, side * cw * 0.211, cy - ch * 0.32, cd * 0.586, HALF);
     b.box('accent', cw * 0.1, 0.024, 0.02, side * cw * 0.23, cy + ch * 0.02, cd * 0.54);
     rod(b, 'dark', 12, 0.011, side * cw * 0.3, cy + ch * 0.22, cd * 0.34, side * cw * 0.26, cy + ch * 0.42, cd * 0.14);
   }
@@ -389,7 +392,8 @@ function head(b, M, def, { w, h, d, y }) {
   for (const side of [-1, 1]) {
     hexPlate(b, 'armor', w * 0.16, h * 0.34, d * 0.4, side * w * 0.44, y - h * 0.12, -d * 0.2, 0.04, side * 0.16, side * -0.1);
     cylN(b, 'dark', 12, w * 0.13, 0.045, side * w * 0.5, y, 0.02, 0, 0, HALF);
-    cylN(b, 'trim', 8, w * 0.075, 0.022, side * w * 0.5, y, 0.02, 0, 0, HALF);
+    cylN(b, 'trim', 12, w * 0.088, 0.02, side * (w * 0.5 + 0.023), y, 0.02, 0, 0, HALF);
+    cylN(b, 'gun', 8, w * 0.043, 0.012, side * (w * 0.5 + 0.034), y, 0.02, 0, 0, HALF);
     cylN(b, 'dark', 8, w * 0.03, 0.03, side * w * 0.53, y - h * 0.12, -d * 0.1, 0, 0, HALF);
     bolt(b, 'trim', 0.012, 0.011, side * w * 0.36, y + h * 0.3, -d * 0.34);
     slatRow(b, 'trim', 2, w * 0.05, 0.008, 0.016, side * w * 0.45, y - h * 0.3, -d * 0.36, 0, 0.026, 0);
@@ -449,7 +453,7 @@ function arm(b, M, def, side, { bend, dirY, dirZ, elbowY, handY, handZ, midY, mi
   plate(b, 'dark', aw * 1.0, upper * 0.94, aw * 1.02, 0, elbowY * 0.5, 0);
   emitFrame(b, 'armor', 'riflePlate', aw * 1.12, upper * 0.8, aw * 0.3, 0, elbowY * 0.5, -aw * 0.44,
     new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, -1));
-  emitFrame(b, 'armor', 'riflePlate', aw * 0.34, upper * 0.78, aw * 1.08, side * aw * 0.52, elbowY * 0.5, 0,
+  emitFrame(b, 'armor', 'riflePlate', aw * 1.08, upper * 0.78, aw * 0.34, side * aw * 0.52, elbowY * 0.5, 0,
     new THREE.Vector3(0, -1, 0), dirX);
   emitFrame(b, 'trim', 'riflePlate', aw * 0.86, 0.02, aw * 0.9, 0, elbowY * 0.82, 0,
     new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0));
@@ -473,7 +477,7 @@ function arm(b, M, def, side, { bend, dirY, dirZ, elbowY, handY, handZ, midY, mi
   plate(b, 'dark', aw * 0.94, fore * 0.98, aw * 0.96, 0, midY, midZ, bend);
   emitFrame(b, 'armor', 'riflePlate', aw * 1.16, fore * 0.86, aw * 0.3,
     0, midY + foreFront.y * aw * 0.5, midZ + foreFront.z * aw * 0.5, foreAx, foreFront);
-  emitFrame(b, 'armor', 'riflePlate', aw * 0.3, fore * 0.8, aw * 1.08, side * aw * 0.5, midY, midZ, foreAx, dirX);
+  emitFrame(b, 'armor', 'riflePlate', aw * 1.08, fore * 0.8, aw * 0.3, side * aw * 0.5, midY, midZ, foreAx, dirX);
   emitFrame(b, 'trim', 'riflePlate', aw * 1.0, fore * 0.09, aw * 0.34,
     0, midY + foreFront.y * aw * 0.52, midZ + foreFront.z * aw * 0.52, foreAx, foreFront);
   for (let i = -1; i <= 1; i++) {
@@ -533,7 +537,7 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   plate(b, 'dark', w * 0.84, thigh * 0.94, w * 0.86, 0, kneeMidY, kneeMidZ, a1);
   emitFrame(b, 'armor', 'riflePlate', w * 1.1, thigh * 0.86, w * 0.24,
     thighFront.x * w * 0.45 + 0, kneeMidY + thighFront.y * w * 0.45, kneeMidZ + thighFront.z * w * 0.45, thighAx, thighFront);
-  emitFrame(b, 'armor', 'riflePlate', w * 0.26, thigh * 0.82, w * 1.14, side * w * 0.48, kneeMidY, kneeMidZ, thighAx, dirX);
+  emitFrame(b, 'armor', 'riflePlate', w * 1.14, thigh * 0.82, w * 0.26, side * w * 0.48, kneeMidY, kneeMidZ, thighAx, dirX);
   emitFrame(b, 'trim', 'riflePlate', w * 0.9, 0.02, w * 0.94, 0, kneeY * 0.7, kneeZ * 0.7, new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0));
   plate(b, 'dark', w * 0.58, thigh * 0.5, w * 0.3, 0, kneeY * 0.5 - thighDirY * 0, kneeZ * 0.5 + w * 0.5, a1);
   rod(b, 'trim', 12, 0.013, side * w * 0.36, -w * 0.1, w * 0.46, side * w * 0.36, kneeY + 0.05, kneeZ + w * 0.4);
@@ -546,21 +550,24 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   hexPlate(b, 'armor', w * 0.86, w * 0.66, w * 0.5, 0, kneeY + w * 0.08, kneeZ - w * 0.42, -0.22);
   plate(b, 'trim', w * 0.46, w * 0.14, 0.04, 0, kneeY + w * 0.2, kneeZ - w * 0.62, -0.22);
   b.box('dark', w * 0.5, w * 0.12, w * 0.14, 0, kneeY - w * 0.06, kneeZ - w * 0.55);
-  cylN(b, 'dark', 8, w * 0.2, 0.02, side * w * 0.74, kneeY, kneeZ);
-  bolt(b, 'trim', 0.012, 0.011, side * w * 0.42, kneeY, kneeZ, 0, 0, HALF);
+  const kneeCapX = side * (w * 0.64 + 0.014);
+  cylN(b, 'gun', 8, w * 0.18, 0.016, kneeCapX, kneeY, kneeZ, 0, 0, HALF);
+  bolt(b, 'trim', 0.012, 0.011, kneeCapX + side * 0.008, kneeY, kneeZ, 0, 0, HALF);
   plate(b, 'trim', w * 0.5, 0.03, 0.03, 0, kneeY + w * 0.2, kneeZ - w * 0.7, 0.15);
 
   // shin: frame + front guard + outer shell + vents + twin pistons + ankle collar
   plate(b, 'dark', w * 0.78, shin * 0.94, w * 0.8, 0, (kneeY + ankleY) * 0.5, (kneeZ + ankleZ) * 0.5, a2);
   emitFrame(b, 'armor', 'riflePlate', w * 0.96, shin * 0.88, w * 0.22,
     shinFront.x, (kneeY + ankleY) * 0.5 + shinFront.y * w * 0.42, (kneeZ + ankleZ) * 0.5 + shinFront.z * w * 0.42, shinAx, shinFront);
-  emitFrame(b, 'armor', 'riflePlate', w * 0.22, shin * 0.84, w * 1.04, side * w * 0.44, (kneeY + ankleY) * 0.5, (kneeZ + ankleZ) * 0.5, shinAx, dirX);
+  emitFrame(b, 'armor', 'riflePlate', w * 1.04, shin * 0.84, w * 0.22, side * w * 0.44, (kneeY + ankleY) * 0.5, (kneeZ + ankleZ) * 0.5, shinAx, dirX);
   for (let i = 0; i < 3; i++) {
     b.box('dark', w * 0.4, 0.012, 0.05, 0, (kneeY + ankleY) * 0.5 + 0.1 - i * 0.034, (kneeZ + ankleZ) * 0.5 - w * 0.46, a2);
   }
-  for (const sx of [-w * 0.3, w * 0.3]) {
-    rod(b, 'trim', 12, 0.012, sx, kneeY - w * 0.06, kneeZ + w * 0.24, sx, ankleY + w * 0.08, ankleZ + w * 0.24);
-    rod(b, 'dark', 8, 0.008, sx, ankleY + w * 0.26, ankleZ + w * 0.26, sx, ankleY + 0.02, ankleZ + w * 0.28);
+  const collarY = THREE.MathUtils.lerp(ankleY, kneeY, 0.37);
+  const collarZ = THREE.MathUtils.lerp(ankleZ, kneeZ, 0.37) + w * 0.4;
+  for (const sx of [-w * 0.29, w * 0.29]) {
+    rod(b, 'gun', 12, 0.018, sx, kneeY - w * 0.06, kneeZ + w * 0.4, sx, collarY, collarZ);
+    rod(b, 'trim', 8, 0.01, sx, collarY, collarZ, sx * 0.75, ankleY + 0.022, ankleZ + w * 0.32);
   }
   emitFrame(b, 'trim', 'riflePlate', w * 0.8, 0.03, w * 0.2,
     0, (kneeY + ankleY) * 0.5 + shinFront.y * w * 0.44, (kneeZ + ankleZ) * 0.5 + shinFront.z * w * 0.44, shinAx, shinFront);

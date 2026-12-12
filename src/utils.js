@@ -94,7 +94,7 @@ export function paintNoise(ctx, w, h, fn) {
 }
 
 /** Convert a height canvas to a normal map canvas (Sobel filtering). */
-export function heightToNormal(sourceCanvas, strength = 2) {
+export function heightToNormal(sourceCanvas, strength = 2, yUp = false) {
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
   const src = sourceCanvas.getContext('2d').getImageData(0, 0, w, h).data;
@@ -112,7 +112,8 @@ export function heightToNormal(sourceCanvas, strength = 2) {
       const dx = (at(x - 1, y) - at(x + 1, y)) * strength;
       const dy = (at(x, y - 1) - at(x, y + 1)) * strength;
       // tangent-space normal encoded in RGB
-      const nx = dx, ny = dy, nz = 1;
+      // Canvas rows run downwards. A Y-up tangent-space map follows increasing V.
+      const nx = dx, ny = yUp ? -dy : dy, nz = 1;
       const len = Math.hypot(nx, ny, nz) || 1;
       img.data[i++] = (nx / len * 0.5 + 0.5) * 255;
       img.data[i++] = (ny / len * 0.5 + 0.5) * 255;

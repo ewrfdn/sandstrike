@@ -118,7 +118,9 @@ function primitives(b) {
   g.heavyPlatePent = bevelPlate(PLATE_PENT, 0.04);
   g.heavyCyl8 = new THREE.CylinderGeometry(1, 1, 1, 8, 1);
   g.heavyCyl12 = new THREE.CylinderGeometry(1, 1, 1, 12, 1);
-  g.heavyCyl12Open = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true);
+  const bore = [[0.69, -0.36], [0.76, -0.5], [0.89, -0.5], [1, -0.36],
+    [1, 0.5], [0.69, 0.5], [0.69, -0.36]];
+  g.heavyBore = new THREE.LatheGeometry(bore.map(([r, y]) => new THREE.Vector2(r, y)), 12);
   g.heavyCyl16 = new THREE.CylinderGeometry(1, 1, 1, 16, 1);
   g.heavyCyl20 = new THREE.CylinderGeometry(1, 1, 1, 20, 1);
   g.heavyCyl24 = new THREE.CylinderGeometry(1, 1, 1, 24, 1);
@@ -200,19 +202,19 @@ function rod(b, key, seg, r, x1, y1, z1, x2, y2, z2) {
   b._push(key, b.geos['heavyCyl' + seg], _mat4.clone());
 }
 
-/** Hex bolt head with a slot across it. */
+/** Bolt head with a dark slot on both mounting orientations. */
 function bolt(b, key, r, depth, x, y, z, rx = 0, ry = 0, rz = 0) {
   primitives(b);
   b.cyl(key, r, depth, x, y, z, rx, ry, rz, 'heavyCyl8');
   _euler.set(rx, ry, rz);
   _quat.setFromEuler(_euler);
   _dir.set(0, 1, 0).applyQuaternion(_quat);
-  _mat4.compose(
-    _pos.set(x + _dir.x * depth * 0.22, y + _dir.y * depth * 0.22, z + _dir.z * depth * 0.22),
-    _quat,
-    _scl.set(r * 1.9, depth * 0.5, r * 0.42),
-  );
-  b._push('trim', b.geos.box, _mat4.clone());
+  for (const side of [-1, 1]) {
+    const cap = side * depth * 0.5;
+    _pos.set(x + _dir.x * cap, y + _dir.y * cap, z + _dir.z * cap);
+    _mat4.compose(_pos, _quat, _scl.set(r * 1.35, depth * 0.12, r * 0.28));
+    b._push('dark', b.geos.box, _mat4.clone());
+  }
 }
 
 /** Row of small slats (cooling vents, grilles, rails) stepping along a direction. */
@@ -232,10 +234,10 @@ function disc(b, key, seg, r, depth, x, y, z) {
   b.cyl(key, r, depth, x, y, z, HALF, 0, 0, 'heavyCyl' + seg);
 }
 
-/** Open-ended tube (local axis along Z): recessed launch-tube mouths. */
-function openTube(b, key, r, len, x, y, z) {
+/** Double-wall sleeve with bevelled rims and a visible inner bore. */
+function openTube(b, key, r, len, x, y, z, rx) {
   primitives(b);
-  b.cyl(key, r, len, x, y, z, HALF, 0, 0, 'heavyCyl12Open');
+  b.cyl(key, r, len, x, y, z, rx, 0, 0, 'heavyBore');
 }
 
 /** Turned ammo / power drum (axis = local Y before rotation). */
@@ -333,13 +335,18 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
   const gy = cy + ch * 0.01;
   trapPlate(b, 'armor', cw * 0.44, ch * 0.4, cd * 0.08, 0, gy, -cd * 0.48);
   plate(b, 'dark', cw * 0.36, ch * 0.34, 0.05, 0, gy, -cd * 0.53);
-  plate(b, 'core', cw * 0.3, ch * 0.28, 0.018, 0, gy, -cd * 0.548);
-  slatRow(b, 'trim', 5, cw * 0.045, ch * 0.28, 0.04, 0, gy, -cd * 0.558, cw * 0.062, 0, 0);
-  for (const side of [-1, 1]) {
-    b.box('trim', cw * 0.03, ch * 0.34, 0.055, side * cw * 0.2, gy, -cd * 0.545);
+  slatRow(b, 'core', 4, cw * 0.02, ch * 0.23, 0.012, 0, gy, -cd * 0.573, cw * 0.062, 0, 0);
+  for (let i = -2; i <= 2; i++) {
+    plate(b, 'trim', cw * 0.04, ch * 0.28, 0.045, cw * 0.062 * i, gy, -cd * 0.568, 0, i * 0.07);
   }
-  b.box('trim', cw * 0.4, ch * 0.028, 0.06, 0, gy + ch * 0.19, -cd * 0.53);
-  b.box('trim', cw * 0.4, ch * 0.028, 0.06, 0, gy - ch * 0.19, -cd * 0.53);
+  for (const side of [-1, 1]) {
+    plate(b, 'gun', cw * 0.04, ch * 0.34, 0.055, side * cw * 0.2, gy, -cd * 0.545);
+  }
+  for (const edge of [-1, 1]) {
+    const railY = gy + ch * 0.19 * edge;
+    plate(b, 'gun', cw * 0.44, ch * 0.04, 0.06, 0, railY, -cd * 0.53);
+    for (const side of [-1, 1]) bolt(b, 'trim', 0.013, 0.01, side * cw * 0.182, railY, -cd * 0.576, HALF);
+  }
   // abdomen service ribs under the grille
   slatRow(b, 'trim', 3, cw * 0.62, 0.016, 0.022, 0, cy - ch * 0.14, -cd * 0.48, 0, 0.04, 0);
 
@@ -402,17 +409,17 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
     plate(b, 'armor', 0.05, 0.19, 0.34, PX(side * 0.172, 0), PY(side * 0.172, 0), pz, 0, 0, tilt);
     plate(b, 'dark', 0.26, 0.22, 0.08, px, py, pz + 0.235, 0, 0, tilt);
     pentPlate(b, 'armor', 0.11, 0.16, 0.05, PX(side * 0.12, 0.06), PY(side * 0.12, 0.06), pz - 0.2, 0, 0, tilt);
-    // launch bay: proud rust frame bars with the tube mouths recessed inside
-    plate(b, 'trim', 0.35, 0.034, 0.12, PX(0, 0.118), PY(0, 0.118), pz - 0.21, 0, 0, tilt);
-    plate(b, 'trim', 0.33, 0.032, 0.12, PX(0, -0.112), PY(0, -0.112), pz - 0.21, 0, 0, tilt);
+    // Dark launch bay with bright turned metal around the bores.
+    plate(b, 'gun', 0.35, 0.034, 0.12, PX(0, 0.118), PY(0, 0.118), pz - 0.21, 0, 0, tilt);
+    plate(b, 'gun', 0.33, 0.032, 0.12, PX(0, -0.112), PY(0, -0.112), pz - 0.21, 0, 0, tilt);
     for (const sx of [-1, 1]) {
-      plate(b, 'trim', 0.038, 0.21, 0.12, PX(sx * 0.158, 0), PY(sx * 0.158, 0), pz - 0.21, 0, 0, tilt);
+      plate(b, 'gun', 0.038, 0.21, 0.12, PX(sx * 0.158, 0), PY(sx * 0.158, 0), pz - 0.21, 0, 0, tilt);
+      for (const oy of [-0.092, 0.09]) bolt(b, 'trim', 0.011, 0.008, PX(sx * 0.158, oy), PY(sx * 0.158, oy), pz - 0.27, HALF);
     }
     // three recessed launch tubes: open collars sunk into the housing face
     for (let i = 0; i < 3; i++) {
       const ox = (i - 1) * 0.092;
-      openTube(b, 'trim', 0.05, 0.09, PX(ox, 0.012), PY(ox, 0.012), pz - 0.215);
-      disc(b, 'trim', 8, 0.046, 0.024, PX(ox, 0.012), PY(ox, 0.012), pz - 0.225);
+      openTube(b, 'trim', 0.042, 0.09, PX(ox, 0.012), PY(ox, 0.012), pz - 0.215, HALF);
     }
     // warning lights + hinge lug + cable
     b.box('accent', 0.1, 0.014, 0.03, PX(0.07, 0.205), PY(0.07, 0.205), pz - 0.12, 0, 0, tilt);
@@ -428,11 +435,13 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
     // mount block tying the stack to the back armour
     plate(b, 'dark', 0.15, 0.18, 0.12, ex, cy + ch * 0.3, cd * 0.5);
     cylN(b, 'dark', 12, 0.085, 0.1, ex, cy + ch * 0.42, cd * 0.62, tilt, 0, 0);
-    cylN(b, 'dark', 16, 0.065, 0.36, ex, cy + ch * 0.66, cd * 0.68, tilt, 0, 0);
+    cylN(b, 'dark', 16, 0.065, 0.42, ex, cy + ch * 0.66 + Math.cos(tilt) * 0.03, cd * 0.68 + Math.sin(tilt) * 0.03, tilt, 0, 0);
     cylN(b, 'trim', 12, 0.072, 0.024, ex, cy + ch * 0.56, cd * 0.665, tilt, 0, 0);
     cylN(b, 'trim', 12, 0.072, 0.024, ex, cy + ch * 0.74, cd * 0.7, tilt, 0, 0);
-    cylN(b, 'trim', 12, 0.078, 0.035, ex, cy + ch * 0.9, cd * 0.72, tilt, 0, 0);
-    cylN(b, 'core', 12, 0.05, 0.055, ex, cy + ch * 0.945, cd * 0.727, tilt, 0, 0);
+    const rimY = cy + ch * 0.89;
+    const rimZ = cd * 0.726;
+    openTube(b, 'trim', 0.078, 0.09, ex, rimY, rimZ, Math.PI + tilt);
+    cylN(b, 'core', 12, 0.042, 0.009, ex, rimY + 0.023, rimZ + 0.003, tilt, 0, 0);
     rod(b, 'trim', 12, 0.012, ex, cy + ch * 0.44, cd * 0.52, ex, cy + ch * 0.74, cd * 0.6);
     slatRow(b, 'dark', 2, 0.09, 0.012, 0.016, ex, cy + ch * 0.5, cd * 0.6, 0, 0.028, 0);
   }
@@ -641,8 +650,9 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   hexPlate(b, 'armor', w * 0.86, w * 0.66, w * 0.5, 0, kneeY + w * 0.08, kneeZ - w * 0.42, -0.22);
   plate(b, 'trim', w * 0.46, w * 0.14, 0.04, 0, kneeY + w * 0.2, kneeZ - w * 0.62, -0.22);
   b.box('dark', w * 0.5, w * 0.12, w * 0.14, 0, kneeY - w * 0.06, kneeZ - w * 0.55);
-  cylN(b, 'dark', 8, w * 0.2, 0.02, side * w * 0.74, kneeY, kneeZ);
-  bolt(b, 'trim', 0.012, 0.011, side * w * 0.42, kneeY, kneeZ, 0, 0, HALF);
+  const kneeCapX = side * (w * 0.64 + 0.014);
+  cylN(b, 'gun', 8, w * 0.18, 0.016, kneeCapX, kneeY, kneeZ, 0, 0, HALF);
+  bolt(b, 'trim', 0.012, 0.011, kneeCapX + side * 0.008, kneeY, kneeZ, 0, 0, HALF);
   plate(b, 'trim', w * 0.5, 0.03, 0.03, 0, kneeY + w * 0.2, kneeZ - w * 0.7, 0.15);
 
   // shin: frame + front guard + outer shell + vents + twin pistons + ankle collar
@@ -658,9 +668,11 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
       (kneeY + ankleY) * 0.5 + t + shinFront.y * w * 0.05,
       (kneeZ + ankleZ) * 0.5 + shinFront.z * w * 0.05, a2);
   }
-  for (const sx of [-w * 0.3, w * 0.3]) {
-    rod(b, 'trim', 12, 0.013, sx, kneeY - w * 0.06, kneeZ + w * 0.24, sx, ankleY + w * 0.08, ankleZ + w * 0.24);
-    rod(b, 'dark', 8, 0.009, sx, ankleY + w * 0.26, ankleZ + w * 0.26, sx, ankleY + 0.02, ankleZ + w * 0.28);
+  const collarY = THREE.MathUtils.lerp(ankleY, kneeY, 0.38);
+  const collarZ = THREE.MathUtils.lerp(ankleZ, kneeZ, 0.38) + w * 0.41;
+  for (const sx of [-w * 0.35, w * 0.35]) {
+    rod(b, 'gun', 12, 0.021, sx, kneeY - w * 0.06, kneeZ + w * 0.41, sx, collarY, collarZ);
+    rod(b, 'trim', 8, 0.012, sx, collarY, collarZ, sx * 0.7, ankleY + 0.024, ankleZ + w * 0.34);
   }
   emitFrame(b, 'trim', 'heavyPlate', w * 0.8, 0.03, w * 0.2,
     0, (kneeY + ankleY) * 0.5 + shinFront.y * w * 0.44,

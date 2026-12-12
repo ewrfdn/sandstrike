@@ -170,8 +170,7 @@ export function overlayGrain(ctx, w, h, { alpha = 0.14, seed = 5 } = {}) {
   ctx.restore();
 }
 
-export function textureFromCanvas(canvas, { srgb = true, aniso = 8, repeat = 1 } = {}) {
-  const t = new THREE.CanvasTexture(canvas);
+export function configureTile(t, { srgb = true, aniso = 8, repeat = 1 } = {}) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   t.anisotropy = aniso;
@@ -180,8 +179,12 @@ export function textureFromCanvas(canvas, { srgb = true, aniso = 8, repeat = 1 }
   return t;
 }
 
-export function normalFromHeightCanvas(heightCanvas, strength, aniso) {
-  const nCanvas = heightToNormal(heightCanvas, strength);
+export function textureFromCanvas(canvas, options) {
+  return configureTile(new THREE.CanvasTexture(canvas), options);
+}
+
+export function normalFromHeightCanvas(heightCanvas, strength, aniso, yUp = false) {
+  const nCanvas = heightToNormal(heightCanvas, strength, yUp);
   // sharpen tiling: canvas is already seamless enough for our use
   return textureFromCanvas(nCanvas, { srgb: false, aniso });
 }

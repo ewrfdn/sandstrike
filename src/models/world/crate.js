@@ -494,6 +494,10 @@ function buildLowCrates(ctx, items, M) {
   for (const g of metal) g.dispose();
 
   const crateMesh = makeInstanced(ctx, woodGeo, M.crate, items, 'crates', 'wood', { seed: 41 });
-  const strapMesh = makeInstanced(ctx, metalGeo, M.metalDark, items, 'crate-straps', 'metal', { seed: 41 });
+  const strapMesh = makeInstanced(ctx, metalGeo, M.metalDark, items, 'crate-straps', 'metal', {
+    seed: 41,
+    castShadow: false,
+    collide: false,
+  });
   ctx.instanced = { crates: crateMesh, crateStraps: strapMesh };
 }

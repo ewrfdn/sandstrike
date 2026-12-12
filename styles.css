@@ -1,4 +1,4 @@
-﻿/* ============================================================================
+/* ============================================================================
    SANDSTRIKE // 娌欐毚鍗忚 鈥?UI / HUD stylesheet
    No external fonts or images. Everything is gradients, borders, clip-paths,
    inline SVG noise and canvas-safe glass panels. Tuned for 1280x720 鈫?2160p.
@@ -2886,6 +2886,13 @@ body.ui-ready #boot {
   transition: border-color 0.3s ease, box-shadow 0.3s ease;
 }
 
+/* Live HUD panels are already ~84-90% opaque; skipping backdrop-filter avoids
+   7 per-frame GPU compositor blur readbacks over the live WebGL canvas. */
+.hud .panel {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .panel.is-highlight {
   border-color: var(--panel-border-hot);
   box-shadow: 0 0 0 1px rgba(255, 154, 61, 0.25), 0 0 34px rgba(255, 154, 61, 0.18);
@@ -2924,12 +2931,25 @@ body.ui-ready #boot {
   opacity: 0.6;
 }
 
+/* Screen-reader-only compatibility labels (e.g. legacy AO probes). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Settings -------------------------------------------------------------- */
 .set-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 0;
+  gap: 5px;
+  padding: 6px 0;
 }
 
 .set-row + .set-row {
@@ -2958,6 +2978,31 @@ body.ui-ready #boot {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.set-select {
+  color-scheme: dark;
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 8px;
+  border: 1px solid rgba(238, 205, 158, 0.28);
+  border-radius: 0;
+  background: #201a13;
+  color: var(--sand-0);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.set-select:focus-visible,
+.set-select.gp-focus {
+  outline: 2px solid var(--amber-2);
+  outline-offset: 2px;
+}
+
+html.is-touch .set-select {
+  min-height: 42px;
+  font-size: 16px;
 }
 
 input[type='range'] {
@@ -3029,7 +3074,9 @@ input[type='range']::-moz-range-thumb {
   color: var(--sand-3);
   border: 1px solid rgba(238, 205, 158, 0.14);
   background: rgba(238, 205, 158, 0.03);
-  transition: all 0.16s ease;
+  /* Never transition `all`: it also catches inherited visibility while the
+     settings overlay opens and can leave freshly inserted buttons invisible. */
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
 
 .set-quality button:hover {
@@ -3042,6 +3089,136 @@ input[type='range']::-moz-range-thumb {
   background: linear-gradient(100deg, var(--amber-2), var(--amber));
   border-color: rgba(255, 220, 170, 0.6);
   box-shadow: 0 0 14px rgba(255, 154, 61, 0.25);
+}
+
+/* Render resolution: independent six-step ladder (50-200%). */
+.set-quality--resolution {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.set-quality--resolution button {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.04em;
+}
+
+.set-hint {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  letter-spacing: 0.09em;
+  color: var(--sand-3);
+  text-transform: uppercase;
+}
+
+.set-hint em {
+  flex: none;
+  font-family: var(--font-cn);
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  opacity: 0.85;
+}
+
+/* Effect switches: compact two-column grid, each effect independent. */
+.set-effects {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.set-effect {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 5px 8px;
+  text-align: left;
+  color: var(--sand-3);
+  border: 1px solid rgba(238, 205, 158, 0.14);
+  background: rgba(238, 205, 158, 0.03);
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.set-effect:hover {
+  color: var(--sand-0);
+  border-color: rgba(238, 205, 158, 0.36);
+}
+
+.set-effect-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.set-effect-copy b {
+  overflow: hidden;
+  font-size: 7.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-effect-copy em {
+  overflow: hidden;
+  font-family: var(--font-cn);
+  font-size: 7px;
+  font-style: normal;
+  letter-spacing: 0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
+.set-effect-state {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  letter-spacing: 0.1em;
+  opacity: 0.8;
+}
+
+.set-effect.is-on {
+  color: var(--green);
+  border-color: rgba(141, 255, 201, 0.38);
+  background: rgba(141, 255, 201, 0.07);
+}
+
+.set-effect.is-on .toggle-dot {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+}
+
+.set-effect.is-off {
+  color: var(--sand-3);
+  border-color: rgba(255, 74, 52, 0.3);
+  background: rgba(255, 74, 52, 0.045);
+}
+
+.set-effect.is-off .toggle-dot {
+  background: var(--red);
+  box-shadow: 0 0 7px var(--red);
+}
+
+.set-effect.is-off .set-effect-state {
+  color: var(--red);
+}
+
+.set-row--grain input:disabled {
+  cursor: not-allowed;
+  opacity: 0.32;
+}
+
+.set-row--grain input:disabled::-webkit-slider-thumb {
+  background: var(--sand-3);
+  box-shadow: none;
 }
 
 /* difficulty selector: two wide options, hardcore highlighted in red when active */
@@ -4849,6 +5026,10 @@ html.is-touch .set-value { min-width: 40px; font-size: 12px; }
 html.is-touch .set-quality button { min-height: 42px; font-size: 8.5px; letter-spacing: 0.05em; }
 html.is-touch .set-quality--diff button { min-height: 44px; font-size: 9.5px; }
 html.is-touch .set-toggle { min-height: 40px; padding: 9px 12px; font-size: 9px; }
+html.is-touch .set-effect { min-height: 40px; padding: 8px; }
+html.is-touch .set-effect-copy b { font-size: 8.5px; }
+html.is-touch .set-effect-copy em { font-size: 8px; }
+html.is-touch .set-hint { font-size: 7.5px; }
 html.is-touch .panel { padding: 12px 14px; }
 html.is-touch .panel-head { padding-bottom: 7px; margin-bottom: 8px; }
 html.is-touch .controls-list li { padding: 6px 0; }
@@ -5556,7 +5737,7 @@ html.is-touch .deploy-foot { margin-top: 10px; font-size: 7px; letter-spacing: 0
   display: flex;
   flex-direction: column;
   width: min(900px, 100%);
-  max-height: min(88vh, 880px);
+  max-height: min(94vh, 960px);
   background: linear-gradient(180deg, rgba(20, 14, 9, 0.985), rgba(9, 6, 4, 0.985));
   border: 1px solid rgba(238, 205, 158, 0.2);
   box-shadow: 0 34px 100px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 236, 205, 0.06);
@@ -6520,6 +6701,17 @@ html.is-touch .settings-card { max-height: calc(100vh - 16px); }
   opacity: 0.42;
   border-style: dashed;
   background: rgba(10, 8, 6, 0.55);
+}
+
+.wslot.is-expended {
+  opacity: 0.36;
+  border-color: rgba(255, 92, 62, 0.28);
+}
+
+.wslot.is-expended .wslot-ammo b {
+  color: rgba(255, 118, 86, 0.85);
+  font-size: 7.5px;
+  letter-spacing: 0.06em;
 }
 
 .wslot.is-empty .wslot-name,

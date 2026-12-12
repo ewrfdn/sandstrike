@@ -35,6 +35,13 @@ import {
   TIPS,
 } from './shared.js';
 import { DEFAULT_DIFFICULTY_ID, isDifficultyId } from '../config/difficulty.js';
+import {
+  EFFECT_KEYS,
+  normalizeAntialiasing,
+  normalizeResolution,
+  resolveVideoSettings,
+} from '../config/video.js';
+import { normalizeFrameRateLimit } from '../core/index.js';
 import { getStage } from '../config/stages.js';
 import { hudMarkup, HudPanel } from './hud.js';
 import { loadingMarkup, homeMarkup, LoadingPanel, HomePanel } from './home.js';
@@ -53,7 +60,7 @@ import { PerfMeter } from './perf.js';
 const FALLBACK_PERF = { fps: 0, frameMs: 0, worstMs: 0, samples: 0, level: 'low' };
 
 export class UI {
-  constructor({ audio = null, quality = 'high' } = {}) {
+  constructor({ audio = null, quality = 'high', touch = false, resolution = null } = {}) {
     this.audio = audio || null;
     this.disposed = false;
     this.built = false;
@@ -62,7 +69,7 @@ export class UI {
     this.root = null;
     this.el = null;
     this.refs = {};
-    this.settings = this._loadSettings(quality);
+    this.settings = this._loadSettings(quality, touch, resolution);
     this.best = Math.max(0, num((loadJSON(BEST_KEY, {}) || {}).score, 0));
     this.pad = { connected: false, id: '', kind: '', mapping: '' };
 
@@ -175,8 +182,23 @@ export class UI {
     return (this.perfMeter && this.perfMeter.perf) || this._perfFallback;
   }
 
+  /** Sample a rendered game frame at its requestAnimationFrame timestamp. */
+  sampleFrame(now) {
+    this.perfMeter?.sample(now);
+  }
+
   get showFps() {
     return !!this.settings.showFps;
+  }
+
+  /** Persisted ambient-occlusion preference (whether the active tier supports it is PostFX's call). */
+  get ambientOcclusion() {
+    return this.settings.ao !== false;
+  }
+
+  /** Persisted film-grain factor (0..2; 1 = the active quality tier's default). */
+  get filmGrain() {
+    return this.settings.grain;
   }
 
   /** Exposed for panels: run timer for the pause stats readout. */
@@ -237,14 +259,29 @@ export class UI {
   // Settings store (single writer — panels only render it)
   // =========================================================================
 
-  _loadSettings(quality) {
+  _loadSettings(quality, touch = false, resolution = null) {
     const stored = loadJSON(SETTINGS_KEY, {}) || {};
     const fallbackQuality = QUALITIES.includes(quality) ? quality : 'high';
-    const storedQuality = QUALITIES.includes(stored.quality) ? stored.quality : fallbackQuality;
+    // Resolution and per-effect switches are a separate contract from quality;
+    // `resolveVideoSettings` migrates old saves to a tier bundle once, then the
+    // player owns every switch independently. Main passes its boot resolution
+    // so a `?resolution=` QA override and the UI cannot disagree.
+    const video = resolveVideoSettings(stored, {
+      quality: fallbackQuality,
+      touch,
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio : 1,
+      resolution,
+    });
     return {
       sensitivity: clamp(num(stored.sensitivity, 1), 0.25, 3),
       volume: clamp(num(stored.volume, 0.8), 0, 1),
-      quality: storedQuality,
+      // Film-grain factor: 1 = the active quality tier's default amount, 0 turns
+      // the grain off, 2 doubles it (see PostFX.setGrain). The on/off switch is
+      // `grainOn`; the factor is kept while the effect is disabled.
+      grain: clamp(num(stored.grain, 1), 0, 2),
+      quality: fallbackQuality,
+      ...video,
+      frameRateLimit: normalizeFrameRateLimit(stored.frameRateLimit),
       muted: !!stored.muted,
       showFps: stored.showFps !== false,
       // Last-used deployment difficulty (one of src/config/difficulty.js ids);
@@ -260,9 +297,23 @@ export class UI {
 
   _saveSettings() {
     saveJSON(SETTINGS_KEY, {
+      videoVersion: 2,
       sensitivity: this.settings.sensitivity,
       volume: this.settings.volume,
+      grain: this.settings.grain,
       quality: this.settings.quality,
+      resolution: this.settings.resolution,
+      frameRateLimit: this.settings.frameRateLimit,
+      shadows: this.settings.shadows,
+      bloom: this.settings.bloom,
+      rays: this.settings.rays,
+      ao: this.settings.ao,
+      ssr: this.settings.ssr,
+      ssgi: this.settings.ssgi,
+      antialiasing: this.settings.antialiasing,
+      grainOn: this.settings.grainOn,
+      vignette: this.settings.vignette,
+      aberration: this.settings.aberration,
       muted: this.settings.muted,
       showFps: !!this.settings.showFps,
       difficulty: this.settings.difficulty,
@@ -286,7 +337,20 @@ export class UI {
       // the game can restore it if it persists settings itself.
       volume: this.settings.muted ? 0 : raw,
       volumeRaw: raw,
+      grain: this.settings.grain,
+      grainOn: this.settings.grainOn !== false,
       quality: this.settings.quality,
+      resolution: this.settings.resolution,
+      frameRateLimit: this.settings.frameRateLimit,
+      shadows: this.settings.shadows !== false,
+      bloom: this.settings.bloom !== false,
+      rays: this.settings.rays !== false,
+      ao: this.settings.ao !== false,
+      ssr: this.settings.ssr !== false,
+      ssgi: this.settings.ssgi !== false,
+      antialiasing: this.settings.antialiasing,
+      vignette: this.settings.vignette !== false,
+      aberration: this.settings.aberration !== false,
       muted: !!this.settings.muted,
       difficulty: this.settings.difficulty,
       showFps: !!this.settings.showFps,
@@ -306,6 +370,57 @@ export class UI {
     this._syncSettingsInputs();
     this._emitSettings();
   }
+
+  _setResolution(resolution) {
+    const value = normalizeResolution(resolution);
+    if (value === null) return;
+    this.settings.resolution = value;
+    this._saveSettings();
+    if (this.root) this.root.style.setProperty('--resolution', String(value));
+    this._syncSettingsInputs();
+    this._emitSettings();
+  }
+
+  /** Public hook (QA / console): render-resolution multiplier, persisted. */
+  setResolution(resolution) {
+    this._setResolution(resolution);
+    return this.settings.resolution;
+  }
+
+  /** Persist the FPS cap and apply it to the running game. */
+  setFrameRateLimit(limit) {
+    const value = normalizeFrameRateLimit(limit);
+    if (this.settings.frameRateLimit === value) return value;
+    this.settings.frameRateLimit = value;
+    this._saveSettings();
+    this._syncSettingsInputs();
+    this._emitSettings();
+    return value;
+  }
+
+  _setEffect(key, enabled) {
+    if (!EFFECT_KEYS.includes(key)) return;
+    this.settings[key] = enabled !== false;
+    this._saveSettings();
+    if (!this.built) return;
+    this._syncSettingsInputs();
+    this._emitSettings();
+  }
+
+  /** Public hook (QA / console): toggle one visual effect, persisted. */
+  setEffect(key, enabled) {
+    this._setEffect(key, enabled);
+    return this.settings[key];
+  }
+
+  setShadows(enabled) { return this.setEffect('shadows', enabled); }
+  setBloom(enabled) { return this.setEffect('bloom', enabled); }
+  setSunShafts(enabled) { return this.setEffect('rays', enabled); }
+  setScreenSpaceReflections(enabled) { return this.setEffect('ssr', enabled); }
+  setScreenSpaceGI(enabled) { return this.setEffect('ssgi', enabled); }
+  setFilmGrainEnabled(enabled) { return this.setEffect('grainOn', enabled); }
+  setVignette(enabled) { return this.setEffect('vignette', enabled); }
+  setChromaticAberration(enabled) { return this.setEffect('aberration', enabled); }
 
   _setShowFps(flag) {
     this.settings.showFps = !!flag;
@@ -341,6 +456,41 @@ export class UI {
 
   setVibrate(flag) {
     this._setVibrate(flag);
+  }
+
+  _setAmbientOcclusion(flag) {
+    this._setEffect('ao', flag);
+  }
+
+  /** Public hook (QA / console): toggle ambient occlusion, persisted. */
+  setAmbientOcclusion(enabled) {
+    this._setAmbientOcclusion(enabled);
+    return this.settings.ao;
+  }
+
+  /** Persist the anti-aliasing mode and apply it to the running game. */
+  setAntialiasing(mode) {
+    const value = normalizeAntialiasing(mode);
+    if (!value || this.settings.antialiasing === value) return this.settings.antialiasing;
+    this.settings.antialiasing = value;
+    this._saveSettings();
+    this._syncSettingsInputs();
+    this._emitSettings();
+    return value;
+  }
+
+  _setFilmGrain(level) {
+    this.settings.grain = clamp(num(level, 1), 0, 2);
+    this._saveSettings();
+    if (!this.built) return;
+    this._syncSettingsInputs();
+    this._emitSettings();
+  }
+
+  /** Public hook (QA / console): set the film-grain factor (0..2), persisted. */
+  setFilmGrain(level) {
+    this._setFilmGrain(level);
+    return this.settings.grain;
   }
 
   _setSensitivity(value) {
@@ -447,6 +597,7 @@ export class UI {
     root.classList.add('ui-root');
     root.setAttribute('data-screen', 'loading');
     root.style.setProperty('--quality', this.settings.quality);
+    root.style.setProperty('--resolution', String(this.settings.resolution));
     root.style.setProperty('--sens', String(this.settings.sensitivity));
     root.style.setProperty('--vol', String(this.settings.volume));
 
@@ -482,6 +633,18 @@ export class UI {
 
   _bindDom() {
     this.el.addEventListener('click', (event) => {
+      const resolutionButton = event.target.closest('[data-resolution-value]');
+      if (resolutionButton) {
+        this.clickSound();
+        this.setResolution(Number(resolutionButton.dataset.resolutionValue));
+        return;
+      }
+      const frameRateLimitButton = event.target.closest('[data-frame-rate-limit-value]');
+      if (frameRateLimitButton) {
+        this.clickSound();
+        this.setFrameRateLimit(Number(frameRateLimitButton.dataset.frameRateLimitValue));
+        return;
+      }
       const qualityButton = event.target.closest('[data-quality-value]');
       if (qualityButton) {
         this.clickSound();
@@ -523,6 +686,13 @@ export class UI {
       try { this.audio?.hover?.(); } catch (_) { /* ignore */ }
     });
 
+    this.el.addEventListener('change', (event) => {
+      const select = event.target.closest('select[data-antialiasing]');
+      if (!select) return;
+      this.clickSound();
+      this.setAntialiasing(select.value);
+    });
+
     this.el.addEventListener('input', (event) => {
       const input = event.target.closest('input[data-set]');
       if (!input) return;
@@ -530,6 +700,7 @@ export class UI {
       const value = Number(input.value);
       if (key === 'sensitivity') this.setSensitivity(value);
       else if (key === 'volume') this.setVolume(value / 100);
+      else if (key === 'grain') this.setFilmGrain(value / 100);
     });
   }
 
@@ -554,6 +725,17 @@ export class UI {
       case 'mute': this.setMuted(!this.settings.muted); break;
       case 'fps': this.setShowFps(!this.settings.showFps); break;
       case 'vibrate': this.setVibrate(!this.settings.vibrate); break;
+      case 'shadows':
+      case 'bloom':
+      case 'rays':
+      case 'ao':
+      case 'ssr':
+      case 'ssgi':
+      case 'grainOn':
+      case 'vignette':
+      case 'aberration':
+        this.setEffect(action, !this.settings[action]);
+        break;
       case 'fullscreen': this.toggleFullscreen(); break;
       case 'focus-settings': this.openSettings(); break;
       case 'settings-close': this.closeSettings(); break;
@@ -1058,9 +1240,6 @@ export class UI {
   _tick(now) {
     if (this.disposed) return;
     this._raf = requestAnimationFrame(this._tickBound);
-    // Raw frame delta (before clamping) feeds the FPS meter; stalls > 250 ms
-    // reset the window so tab-switches / shader hitches never poison the stats.
-    this.perfMeter.sample(now);
     const dt = clamp((now - (this._lastFrame || now)) / 1000, 0, 0.05);
     this._lastFrame = now;
 

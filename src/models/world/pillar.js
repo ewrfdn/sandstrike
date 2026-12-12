@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   TAU,
-  baseBox,
   boxBatch,
   clothMaterial,
   matrixFor,
@@ -21,6 +20,9 @@ import {
   torusGeo,
   tubeGeo,
 } from './detail.js';
+import { addMonument } from './monument.js';
+
+export { addMonument };
 
 export const meta = { id: 'pillar', kind: 'world', group: 'architecture', label: '石柱 · COLONNADE PILLAR' };
 
@@ -884,33 +886,4 @@ export function buildColonnade(ctx) {
   if (!ctx.stagePick || ctx.stagePick === 'monument') {
     addMonument(ctx);
   }
-}
-
-/** Central broken-obelisk monument. Shared by the colonnade and the monument preview. */
-export function addMonument(ctx) {
-  const m = ctx.data.layout.hero.monument;
-  baseBox(ctx, 'stone', m.x, m.z, 3.5, 0.9, 3.5, { tile: 2.0 });
-  baseBox(ctx, 'stone', m.x, m.z, 2.2, 0.35, 2.2, { tile: 1.7, y0: 0.9 });
-  baseBox(ctx, 'stone', m.x, m.z, 1.25, 3.0, 1.25, { tile: 1.9, y0: 1.25 });
-  boxBatch(ctx, 'stone', m.x, 4.35, m.z, 1.35, 0.3, 1.35, { tile: 1.4, ry: 0.2 });
-  // tech bands flush to the four obelisk faces (round torus rings used to clip the
-  // square shaft at its corners and float off the flat faces)
-  for (let i = 0; i < 3; i++) {
-    const y = 2.0 + i * 0.8;
-    for (const s of [-1, 1]) {
-      boxBatch(ctx, 'metalDark', m.x + s * 0.645, y, m.z, 0.05, 0.09, 1.45, { tile: 0.7 });
-      boxBatch(ctx, 'metalDark', m.x, y, m.z + s * 0.645, 1.45, 0.09, 0.05, { tile: 0.7 });
-    }
-  }
-  // glowing emitter seams: the cyan core is enclosed by the stone shaft, so expose it
-  // as four flush light slots on the shaft faces (it used to be completely buried)
-  const core = new THREE.CylinderGeometry(0.34, 0.42, 1.5, 8);
-  ctx.batcher.add('glowCyan', core, matrixFor(m.x, 3.1, m.z));
-  core.dispose();
-  for (const s of [-1, 1]) {
-    boxBatch(ctx, 'glowCyan', m.x + s * 0.64, 3.1, m.z, 0.03, 1.15, 0.2, { tile: 0.6 });
-    boxBatch(ctx, 'glowCyan', m.x, 3.1, m.z + s * 0.64, 0.2, 1.15, 0.03, { tile: 0.6 });
-  }
-  ctx.req.lights.push({ x: m.x, y: 3.2, z: m.z, color: 0x73e6ff, intensity: 5, distance: 7, kind: 'pulse' });
-  ctx.req.decals.push({ x: m.x, y: 0.03, z: m.z, rx: -Math.PI / 2, ry: 0, cell: 'chevrons', w: 3.0, h: 3.0, opacity: 0.6 });
 }

@@ -15,9 +15,8 @@
  * slats, pistons, hoses and bolt rows.  Every cached key is prefixed `warlord`
  * because the game shares ONE unit-geometry cache across all chassis rigs.
  *
- * `meta` / `def` are the original entries verbatim (pivots, hitboxes and the
- * muzzle offset depend on them) and the shared rig in ./shared.js still owns
- * animation pivots, hitboxes, draw batching and the primitive lifecycle.
+ * The shared rig owns animation pivots, hitboxes, draw batching and the
+ * primitive lifecycle.
  */
 import * as THREE from 'three';
 
@@ -40,7 +39,7 @@ export const def = {
   ranges: { min: 8, ideal: 14, max: 26 },
   fire: { shots: 8, interval: 0.11, cooldown: 2.2, telegraph: 0.9, accuracy: 0.55, mag: 16, reload: 3.0 },
   gun: { scale: 1.95 },
-  palette: { armor: 0x3a3436, dark: 0x1b181a, trim: 0xd8a33c, gun: 0x2b2627, visor: 0xff2f26, tracer: 0xff7a4a },
+  palette: { armor: 0x524c50, dark: 0x24232c, trim: 0xc79c61, gun: 0x434951, visor: 0xff2f26, tracer: 0xff7a4a },
   model: {
     hipY: 1.8, hipX: 0.37, pelvisW: 0.8, pelvisH: 0.5, pelvisD: 0.6,
     torsoPivotY: 0.16, chestW: 1.32, chestH: 1.24, chestD: 0.8, chestY: 0.64,
@@ -186,19 +185,14 @@ function rod(b, key, seg, r, x1, y1, z1, x2, y2, z2) {
   b._push(key, b.geos['warlordCyl' + seg], _mat4.clone());
 }
 
-/** Hex bolt head with a slot across it. */
+/** Hex bolt head with a dark socket on its exposed face. */
 function bolt(b, key, r, depth, x, y, z, rx = 0, ry = 0, rz = 0) {
-  primitives(b);
-  b.cyl(key, r, depth, x, y, z, rx, ry, rz, 'warlordCyl8');
+  b.cyl(key, r, depth, x, y, z, rx, ry, rz, 'cyl6');
   _euler.set(rx, ry, rz);
   _quat.setFromEuler(_euler);
   _dir.set(0, 1, 0).applyQuaternion(_quat);
-  _mat4.compose(
-    _pos.set(x + _dir.x * depth * 0.22, y + _dir.y * depth * 0.22, z + _dir.z * depth * 0.22),
-    _quat,
-    _scl.set(r * 1.9, depth * 0.5, r * 0.42),
-  );
-  b._push('trim', b.geos.box, _mat4.clone());
+  const face = depth * 0.49;
+  b.cyl('dark', r * 0.5, depth * 0.11, x + _dir.x * face, y + _dir.y * face, z + _dir.z * face, rx, ry, rz, 'cyl6');
 }
 
 /** Row of small slats (cooling vents, grilles, rails) stepping along a direction. */
@@ -236,12 +230,12 @@ function pelvis(b, M, def, { pw, ph, pd }) {
   // front belt seam plate + gold rivets, flanked by belt pouches
   plate(b, 'armor', pw * 0.52, ph * 0.3, pd * 0.14, 0, ph * 0.1, -pd * 0.46);
   for (const side of [-1, 1]) {
-    bolt(b, 'trim', 0.013, 0.011, side * pw * 0.2, ph * 0.1, -pd * 0.536);
+    bolt(b, 'trim', 0.013, 0.011, side * pw * 0.2, ph * 0.1, -pd * 0.533, -HALF);
     plate(b, 'dark', pw * 0.16, ph * 0.3, pd * 0.14, side * pw * 0.34, -ph * 0.2, -pd * 0.42);
     plate(b, 'trim', pw * 0.18, ph * 0.06, pd * 0.16, side * pw * 0.34, -ph * 0.1, -pd * 0.43);
     // front hip actuator pistons
     rod(b, 'dark', 12, 0.013, side * pw * 0.34, -ph * 0.02, -pd * 0.4, side * pw * 0.4, -ph * 0.34, -pd * 0.3);
-    rod(b, 'trim', 12, 0.007, side * pw * 0.28, ph * 0.02, -pd * 0.44, side * pw * 0.3, -ph * 0.26, -pd * 0.42);
+    rod(b, 'gun', 12, 0.007, side * pw * 0.28, ph * 0.02, -pd * 0.44, side * pw * 0.3, -ph * 0.26, -pd * 0.42);
   }
   // crotch guard + gold buckle + reactor slit
   trapPlate(b, 'armor', pw * 0.34, ph * 0.64, pd * 0.22, 0, -ph * 0.44, -pd * 0.42, -0.1);
@@ -252,11 +246,11 @@ function pelvis(b, M, def, { pw, ph, pd }) {
   for (const side of [-1, 1]) {
     cylN(b, 'dark', 16, hx * 0.42, hx * 1.5, side * hx, -ph * 0.16, 0, 0, 0, HALF);
     cylN(b, 'trim', 12, hx * 0.3, 0.024, side * (hx * 1.75 - 0.004), -ph * 0.16, 0, 0, 0, HALF);
-    bolt(b, 'trim', 0.013, 0.012, side * (hx * 1.75 + 0.008), -ph * 0.16, 0, 0, 0, HALF);
+    bolt(b, 'trim', 0.013, 0.012, side * (hx * 1.75 + 0.008), -ph * 0.16, 0, 0, 0, -side * HALF);
     hexPlate(b, 'armor', pw * 0.3, ph * 0.82, pd * 0.92, side * pw * 0.52, -ph * 0.22, 0, 0, 0, side * -0.24);
     plate(b, 'trim', pw * 0.06, ph * 0.66, pd * 0.44, side * pw * 0.62, -ph * 0.24, -pd * 0.14, 0, 0, side * -0.24);
     plate(b, 'dark', pw * 0.12, ph * 0.34, pd * 0.32, side * pw * 0.5, -ph * 0.36, pd * 0.18, 0, 0, side * -0.16);
-    bolt(b, 'trim', 0.012, 0.011, side * pw * 0.5, -ph * 0.22, -pd * 0.48, HALF, 0, 0);
+    bolt(b, 'trim', 0.012, 0.011, side * pw * 0.5, -ph * 0.22, -pd * 0.465, -HALF);
     // tasset gold stud + hip actuator cover
     plate(b, 'trim', 0.024, ph * 0.28, pd * 0.34, side * pw * 0.58, -ph * 0.06, -pd * 0.2, 0, 0, side * -0.24);
   }
@@ -289,22 +283,24 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
   // gold waist seam + flank rivets
   plate(b, 'trim', cw * 0.94, 0.026, cd * 0.96, 0, cy - ch * 0.37, 0);
   for (const side of [-1, 1]) {
-    bolt(b, 'trim', 0.012, 0.011, side * cw * 0.36, cy - ch * 0.44, -cd * 0.44);
-    plate(b, 'trim', 0.03, ch * 0.42, 0.04, side * cw * 0.46, cy - ch * 0.1, -cd * 0.41);
+    bolt(b, 'trim', 0.012, 0.011, side * cw * 0.34, cy - ch * 0.38, -cd * 0.46, -HALF);
+    plate(b, 'gun', 0.03, ch * 0.42, 0.04, side * cw * 0.46, cy - ch * 0.1, -cd * 0.41);
   }
 
   // ---- layered pectorals: trap shells, hex wings, sternum ridge, vents ----
   for (const side of [-1, 1]) {
     trapPlate(b, 'armor', cw * 0.46, ch * 0.34, cd * 0.18, side * cw * 0.23, cy + ch * 0.25, -cd * 0.47, -0.06, 0, side * 0.04);
     hexPlate(b, 'armor', cw * 0.3, ch * 0.2, cd * 0.14, side * cw * 0.32, cy + ch * 0.36, -cd * 0.42, -0.1, 0, side * 0.1);
-    plate(b, 'trim', cw * 0.4, 0.026, 0.04, side * cw * 0.23, cy + ch * 0.12, -cd * 0.5);
-    bolt(b, 'trim', 0.014, 0.012, side * cw * 0.3, cy + ch * 0.3, -cd * 0.47, HALF, 0, 0);
-    slatRow(b, 'dark', 3, cw * 0.16, 0.014, 0.02, side * cw * 0.34, cy + ch * 0.44, -cd * 0.51, 0, 0.045, 0);
+    plate(b, 'trim', cw * 0.31, 0.026, 0.04, side * cw * 0.28, cy + ch * 0.12, -cd * 0.537);
+    bolt(b, 'trim', 0.014, 0.012, side * cw * 0.347, cy + ch * 0.3, -cd * 0.555, -HALF);
+    b.plate('dark', cw * 0.15, ch * 0.105, 0.031, side * cw * 0.3, cy + ch * 0.377, -cd * 0.521, -0.08);
+    slatRow(b, 'gun', 3, cw * 0.115, 0.014, 0.021, side * cw * 0.3, cy + ch * 0.377, -cd * 0.542, 0, 0.03, 0.002, 0.3);
     // waist flank armour + gold rib
     plate(b, 'armor', cw * 0.1, ch * 0.44, cd * 0.76, side * cw * 0.455, cy - ch * 0.05, 0, 0, 0, side * 0.1);
     plate(b, 'trim', 0.024, ch * 0.3, cd * 0.5, side * cw * 0.51, cy - ch * 0.05, 0, 0, 0, side * 0.1);
     // abdomen rib vents
-    slatRow(b, 'trim', 1, cw * 0.3, 0.014, 0.02, side * cw * 0.2, cy - ch * 0.28, -cd * 0.47, 0, 0.045, 0);
+    b.plate('dark', cw * 0.29, ch * 0.085, 0.024, side * cw * 0.2, cy - ch * 0.28, -cd * 0.471);
+    slatRow(b, 'gun', 3, cw * 0.26, 0.014, 0.02, side * cw * 0.2, cy - ch * 0.28, -cd * 0.489, 0, 0.027, 0, 0.26);
   }
   plate(b, 'trim', cw * 0.05, ch * 0.22, 0.05, 0, cy + ch * 0.38, -cd * 0.47);
   plate(b, 'trim', cw * 0.34, ch * 0.04, cd * 0.14, 0, cy - ch * 0.13, -cd * 0.5);
@@ -312,10 +308,13 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
 
   // ---- reactor core: gold ring collar proud of the pectorals ----
   cylN(b, 'dark', 16, cw * 0.2, cd * 0.14, 0, coreY, -cd * 0.5, HALF, 0, 0);
-  cylN(b, 'trim', 12, cw * 0.155, cd * 0.06, 0, coreY, -cd * 0.575, HALF, 0, 0);
-  cylN(b, 'dark', 12, cw * 0.13, 0.03, 0, coreY, -cd * 0.62, HALF, 0, 0);
+  cylN(b, 'gun', 16, cw * 0.164, cd * 0.06, 0, coreY, -cd * 0.563, HALF, 0, 0);
+  cylN(b, 'dark', 12, cw * 0.13, 0.03, 0, coreY, -cd * 0.583, HALF, 0, 0);
   torus(b, 'trim', cw * 0.165, 0, coreY, -cd * 0.585);
-  ballN(b, 'core', 12, cw * 0.095, 0, coreY, -cd * 0.64);
+  ballN(b, 'core', 12, cw * 0.08, 0, coreY, -cd * 0.606, 1, 1, 0.34);
+  for (const side of [-1, 1]) {
+    bolt(b, 'trim', 0.017, 0.014, side * cw * 0.17, coreY, -cd * 0.607, -HALF);
+  }
   for (let i = 0; i < 2; i++) {
     const a = i * Math.PI + Math.PI / 2;
     b.box('core', 0.05, 0.016, 0.02, Math.cos(a) * cw * 0.118, coreY + Math.sin(a) * cw * 0.118, -cd * 0.64);
@@ -335,16 +334,17 @@ function torso(b, M, def, { cw, ch, cd, cy }) {
     plate(b, 'trim', cw * 0.26, ch * 0.06, cd * 0.6, tX, sy + ch * 0.695, 0.05, 0, 0, side * -0.1);
     // tower gusset into the chest
     plate(b, 'dark', cw * 0.16, ch * 0.34, cd * 0.5, side * (M.shoulderX + cw * 0.01), sy + ch * 0.15, 0.02, 0, 0, side * -0.1);
-    // reactor window on the tower face
-    cylN(b, 'dark', 12, ch * 0.1, 0.024, tX, sy + ch * 0.42, -cd * 0.44, HALF, 0, 0);
-    cylN(b, 'core', 12, ch * 0.06, 0.03, tX, sy + ch * 0.42, -cd * 0.455, HALF, 0, 0);
+    // Recessed reactor window with a machined rim and a pressed steel seat.
+    cylN(b, 'dark', 12, ch * 0.1, 0.027, tX, sy + ch * 0.42, -cd * 0.443, HALF, 0, 0);
+    torus(b, 'gun', ch * 0.081, tX, sy + ch * 0.42, -cd * 0.464);
+    cylN(b, 'core', 12, ch * 0.05, 0.016, tX, sy + ch * 0.42, -cd * 0.467, HALF, 0, 0);
     // golden horn beam + glowing tip (exact shared span keeps the silhouette height)
     rod(b, 'trim', 12, 0.022, tX, sy + ch * 0.64, -cd * 0.1, tX + side * cw * 0.1, sy + ch * 0.94, -cd * 0.24);
     ballN(b, 'core', 10, 0.035, tX + side * cw * 0.1, sy + ch * 0.94, -cd * 0.24);
     // outer gold rib + vent slats + service bolt
     plate(b, 'trim', 0.022, ch * 0.4, cd * 0.5, tX + side * cw * 0.14, sy + ch * 0.36, 0.04, 0, 0, side * -0.1);
     slatRow(b, 'dark', 2, 0.016, ch * 0.1, 0.02, tX + side * cw * 0.16, sy + ch * 0.34, 0.1, 0, 0.08, 0);
-    bolt(b, 'trim', 0.014, 0.012, tX, sy + ch * 0.52, -cd * 0.46, HALF, 0, 0);
+    bolt(b, 'trim', 0.014, 0.012, tX, sy + ch * 0.523, -cd * 0.44, -HALF);
   }
 
   // ---- tiered pauldron wings (kept inside the original chest-width envelope) ----
@@ -436,13 +436,13 @@ function head(b, M, def, { w, h, d, y }) {
     cylN(b, 'dark', 16, h * 0.26, 0.05, side * w * 0.52, y + h * 0.06, 0.02, 0, 0, HALF);
     cylN(b, 'trim', 12, h * 0.155, 0.024, side * (w * 0.52 + 0.032), y + h * 0.06, 0.02, 0, 0, HALF);
     cylN(b, 'core', 8, h * 0.06, 0.014, side * (w * 0.52 + 0.036), y + h * 0.06, 0.02, 0, 0, HALF);
-    bolt(b, 'trim', 0.011, 0.01, side * w * 0.34, y + h * 0.34, -d * 0.48);
+    bolt(b, 'trim', 0.011, 0.01, side * w * 0.34, y + h * 0.34, -d * 0.48, -HALF);
     plate(b, 'trim', 0.02, h * 0.24, d * 0.22, side * w * 0.515, y + h * 0.12, -d * 0.16);
     slatRow(b, 'trim', 2, w * 0.05, 0.008, 0.016, side * w * 0.43, y - h * 0.3, -d * 0.4, 0, 0.028, 0);
   }
   plate(b, 'trim', w * 0.56, h * 0.07, d * 0.16, 0, y - h * 0.34, -d * 0.4);
   plate(b, 'dark', w * 0.62, h * 0.14, d * 0.24, 0, y - h * 0.42, -d * 0.28);
-  slatRow(b, 'trim', 2, w * 0.44, 0.012, 0.018, 0, y - h * 0.42, -d * 0.4, 0, 0.028, 0);
+  slatRow(b, 'gun', 2, w * 0.44, 0.012, 0.018, 0, y - h * 0.42, -d * 0.426, 0, 0.028, 0);
 
   // rear helmet plate, crest fin, neck gorget
   plate(b, 'armor', w * 0.7, h * 0.26, 0.05, 0, y + h * 0.05, d * 0.44);
@@ -482,17 +482,16 @@ function arm(b, M, def, side, { bend, dirY, dirZ, elbowY, handY, handZ, midY, mi
     0, elbowY * 0.82, 0, new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0));
   plate(b, 'dark', aw * 0.36, upper * 0.3, aw * 0.36, 0, elbowY * 0.35, aw * 0.44);
   // twin pistons + cable on the outer face
-  rod(b, 'trim', 12, 0.013, side * aw * 0.46, -aw * 0.1, aw * 0.5, side * aw * 0.46, elbowY + 0.05, aw * 0.34);
+  rod(b, 'gun', 12, 0.013, side * aw * 0.46, -aw * 0.1, aw * 0.5, side * aw * 0.46, elbowY + 0.05, aw * 0.34);
   rod(b, 'dark', 12, 0.01, side * aw * 0.3, -aw * 0.16, aw * 0.52, side * aw * 0.32, elbowY + 0.02, aw * 0.28);
   rod(b, 'dark', 8, 0.007, -side * aw * 0.28, -aw * 0.1, -aw * 0.46, -side * aw * 0.28, elbowY + 0.06, -aw * 0.3);
   hexPlate(b, 'armor', aw * 0.6, upper * 0.24, aw * 0.24, 0, elbowY * 0.7, -aw * 0.55, 0.1);
-  bolt(b, 'trim', 0.012, 0.011, side * aw * 0.66, elbowY * 0.6, 0, 0, 0, HALF);
-  bolt(b, 'trim', 0.011, 0.01, side * aw * 0.56, midY, midZ, 0, 0, HALF);
+  bolt(b, 'trim', 0.012, 0.011, side * aw * (0.52 + 1.08 * 0.5), elbowY * 0.6, 0, 0, 0, -side * HALF);
 
   // elbow bearing + cap + guard
   cylN(b, 'dark', 16, aw * (left ? 0.66 : 0.6), aw * 1.3, 0, elbowY, 0, 0, 0, HALF);
   cylN(b, 'trim', 12, aw * 0.32, 0.022, side * aw * 0.66, elbowY, 0, 0, 0, HALF);
-  b.octa('trim', aw * 0.17, side * aw * 0.72, elbowY, 0);
+  bolt(b, 'gun', aw * 0.17, 0.022, side * (aw * 0.66 + 0.02), elbowY, 0, 0, 0, -side * HALF);
   plate(b, 'armor', aw * 0.55, aw * 0.4, aw * 0.5, 0, elbowY + aw * 0.14, -aw * 0.36, 0.18);
   b.box('accent', aw * 0.16, aw * 0.1, 0.02, 0, elbowY + aw * 0.06, -aw * 0.62);
 
@@ -506,7 +505,7 @@ function arm(b, M, def, side, { bend, dirY, dirZ, elbowY, handY, handZ, midY, mi
       0, midY, midZ, foreAx, foreFront);
     hexPlate(b, 'trim', aw * 0.62, aw * 0.62, 0.04, -aw * 0.885, midY, midZ, 0, HALF, 0);
     b.box('accent', aw * 0.3, aw * 0.3, 0.02, -aw * 1.0, midY, midZ, 0, HALF, 0);
-    bolt(b, 'trim', 0.012, 0.011, -aw * 0.6, midY + dirY * fore * 0.28, midZ + dirZ * fore * 0.28, 0, 0, HALF);
+    bolt(b, 'trim', 0.012, 0.011, -aw * 0.812, midY + dirY * fore * 0.28, midZ + dirZ * fore * 0.28, 0, 0, HALF);
     // handguard cuff + wrist collar
     cylN(b, 'dark', 12, aw * 0.48, 0.05, 0, handY + dirY * 0.1, handZ + dirZ * 0.1, bend);
     cylN(b, 'trim', 12, aw * 0.52, 0.022, 0, handY + dirY * 0.15, handZ + dirZ * 0.15, bend);
@@ -525,10 +524,9 @@ function arm(b, M, def, side, { bend, dirY, dirZ, elbowY, handY, handZ, midY, mi
       const t = 0.16 + i * 0.17;
       cylN(b, 'trim', 12, aw * 0.3, 0.026, 0, midY + foreAx.y * fore * t * 0.6, midZ + foreAx.z * fore * t * 0.6, bend);
     }
-    cylN(b, 'dark', 12, aw * 0.3, 0.07, 0, c1y, c1z, bend);
-    cylN(b, 'trim', 12, aw * 0.32, 0.026, 0, c1y + foreAx.y * aw * 0.28, c1z + foreAx.z * aw * 0.28, bend);
-    cylN(b, 'dark', 12, aw * 0.2, 0.02, 0, c1y + foreAx.y * aw * 0.34, c1z + foreAx.z * aw * 0.34, bend);
-    b.octa('core', aw * 0.13, 0, c1y + foreAx.y * aw * 0.35, c1z + foreAx.z * aw * 0.35);
+    cylN(b, 'dark', 12, aw * 0.33, 0.07, 0, c1y, c1z, bend);
+    torus(b, 'trim', aw * 0.29, 0, c1y + foreAx.y * aw * 0.17, c1z + foreAx.z * aw * 0.17, bend + HALF);
+    cylN(b, 'core', 8, aw * 0.14, 0.008, 0, c1y + foreAx.y * aw * 0.14, c1z + foreAx.z * aw * 0.14, bend);
     return;
   }
 
@@ -587,7 +585,7 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   ballN(b, 'dark', 10, w * 0.62, 0, 0, 0);
   cylN(b, 'dark', 16, w * 0.46, w * 1.25, 0, 0, 0, 0, 0, HALF);
   cylN(b, 'trim', 12, w * 0.3, 0.022, side * w * 0.68, 0, 0, 0, 0, HALF);
-  bolt(b, 'trim', 0.013, 0.012, side * w * 0.72, 0, 0, 0, 0, HALF);
+  bolt(b, 'trim', 0.013, 0.012, side * (w * 0.68 + 0.014), 0, 0, 0, 0, -side * HALF);
 
   // thigh: dark frame + front shell + outer shell + gold seam + rear actuator
   plate(b, 'dark', w * 0.84, thigh * 0.94, w * 0.86, 0, kneeMidY, kneeMidZ, a1);
@@ -597,12 +595,15 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   emitFrame(b, 'trim', 'warlordPlate', w * 0.9, 0.024, w * 0.96, 0, kneeY * 0.7, kneeZ * 0.7,
     new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0));
   plate(b, 'dark', w * 0.58, thigh * 0.5, w * 0.3, 0, kneeMidY, kneeMidZ + w * 0.5, a1);
-  bolt(b, 'trim', 0.013, 0.012, side * w * 0.3, kneeY * 0.32, kneeZ * 0.32 - w * 0.72, a1);
-  // knee piston pair on the front groove
+  bolt(b, 'trim', 0.013, 0.012, side * w * 0.3, kneeY * 0.32, kneeZ * 0.32 - w * 0.59, a1 - HALF);
+  // Two knee pistons on either side of the front groove.
   for (const t of [-1, 1]) {
-    rod(b, 'trim', 12, 0.013,
-      side * w * 0.3, kneeMidY + thighFront.y * w * 0.3, kneeMidZ + thighFront.z * w * 0.3,
-      side * w * 0.26, kneeY + w * 0.08, kneeZ - w * 0.34);
+    rod(b, 'gun', 12, 0.018,
+      t * w * 0.36, kneeMidY + thighFront.y * w * 0.54, kneeMidZ + thighFront.z * w * 0.59,
+      t * w * 0.33, kneeY + w * 0.2, kneeZ - w * 0.54);
+    rod(b, 'trim', 8, 0.009,
+      t * w * 0.33, kneeY + w * 0.24, kneeZ - w * 0.55,
+      t * w * 0.32, kneeY + w * 0.03, kneeZ - w * 0.52);
   }
   plate(b, 'trim', w * 0.16, thigh * 0.3, w * 0.24, 0, kneeMidY, kneeMidZ - w * 0.52, a1);
 
@@ -614,7 +615,7 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   trapPlate(b, 'trim', w * 0.26, w * 0.36, 0.05, 0, kneeY + w * 0.3, kneeZ - w * 0.4, 0.32);
   b.box('dark', w * 0.5, w * 0.12, w * 0.14, 0, kneeY - w * 0.06, kneeZ - w * 0.55);
   b.box('core', w * 0.24, 0.012, 0.02, 0, kneeY + w * 0.26, kneeZ - w * 0.66);
-  bolt(b, 'trim', 0.012, 0.011, side * w * 0.42, kneeY, kneeZ, 0, 0, HALF);
+  bolt(b, 'gun', 0.021, 0.014, side * (w * 0.64 + 0.015), kneeY, kneeZ, 0, 0, -side * HALF);
 
   // shin: frame + front greave + outer shell + gold ridge + vents + pistons
   plate(b, 'dark', w * 0.78, shin * 0.94, w * 0.8, 0, sy, sz, a2);
@@ -623,16 +624,17 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   emitFrame(b, 'armor', 'warlordPlate', w * 0.24, shin * 0.84, w * 1.06, side * w * 0.44, sy, sz, shinAx, dirX);
   emitFrame(b, 'trim', 'warlordPlate', w * 0.8, 0.026, w * 0.2,
     0, sy + shinFront.y * w * 0.45, sz + shinFront.z * w * 0.45, shinAx, shinFront);
-  // shin cooling vents, seated on the greave face (1 mm sink so they read as slots)
+  // Cooling louvers in a recessed shin panel.
   const greaveY = sy + shinFront.y * w * 0.42;
   const greaveZ = sz + shinFront.z * w * 0.42;
-  const ventOff = w * 0.12 + 0.024;
+  const ventOff = w * 0.12 + 0.006;
+  b.plate('dark', w * 0.48, shin * 0.25, 0.025, 0, greaveY + shinFront.y * ventOff, greaveZ + shinFront.z * ventOff, a2);
   for (let i = -1; i <= 1; i++) {
-    b.box('dark', w * 0.4, 0.012, 0.05,
+    b.box('gun', w * 0.41, 0.015, 0.029,
       0,
-      greaveY + shinAx.y * i * 0.07 + shinFront.y * ventOff,
-      greaveZ + shinAx.z * i * 0.07 + shinFront.z * ventOff,
-      a2);
+      greaveY + shinAx.y * i * 0.055 + shinFront.y * (ventOff + 0.014),
+      greaveZ + shinAx.z * i * 0.055 + shinFront.z * (ventOff + 0.014),
+      a2 + 0.37);
   }
   for (const sx of [-w * 0.3, w * 0.3]) {
     rod(b, 'trim', 12, 0.012, sx, kneeY - w * 0.06, kneeZ + w * 0.24, sx, ankleY + w * 0.12, ankleZ + w * 0.24);
@@ -643,7 +645,7 @@ function leg(b, M, def, side, { w, a1, a2, kneeY, kneeZ, ankleY, ankleZ, thighDi
   // ankle joint
   ballN(b, 'dark', 12, w * 0.44, 0, ankleY, ankleZ);
   cylN(b, 'trim', 16, w * 0.28, 0.03, side * w * 0.34, ankleY, ankleZ, 0, 0, HALF);
-  bolt(b, 'trim', 0.011, 0.01, side * w * 0.4, ankleY, ankleZ, 0, 0, HALF);
+  bolt(b, 'gun', 0.011, 0.01, side * (w * 0.34 + 0.018), ankleY, ankleZ, 0, 0, -side * HALF);
 
   // boot: sole, body, split toe caps, heel, ankle collar, treads, gold trim.
   // The sole bottom is authored 7 mm below the ground plane like the stock foot.
@@ -752,10 +754,10 @@ function gun(b, M, def, { s, bodyW, bodyH, bodyL, barrelLen, bodyCenterZ, barrel
   plate(b, 'gun', 0.03 * s, 0.014 * s, 0.07 * s, 0, boreY + 0.048 * s, barrelCenterZ - barrelLen * 0.06);
   b.box('gun', 0.012 * s, 0.034 * s, 0.014 * s, 0, boreY + 0.0715 * s, barrelCenterZ - barrelLen * 0.06);
 
-  // muzzle brake: exact shared bore front (gameplay flash origin is on the muzzle)
-  cylN(b, 'dark', 16, 0.062 * s, 0.09 * s, 0, boreY, tipZ + 0.02, HALF, 0, 0);
-  cylN(b, 'trim', 12, 0.068 * s, 0.016 * s, 0, boreY, tipZ + 0.085, HALF, 0, 0);
-  cylN(b, 'gun', 12, 0.03 * s, 0.02 * s, 0, boreY, tipZ + 0.02, HALF, 0, 0);
+  // Brake ring with a dark bore recessed behind the rolled lip.
+  cylN(b, 'gun', 16, 0.062 * s, 0.067 * s, 0, boreY, tipZ + 0.056 * s, HALF, 0, 0);
+  torus(b, 'trim', 0.054 * s, 0, boreY, tipZ + 0.012 * s);
+  cylN(b, 'dark', 12, 0.047 * s, 0.012 * s, 0, boreY, tipZ + 0.022 * s, HALF, 0, 0);
   for (const side of [-1, 1]) {
     b.box('dark', 0.014 * s, 0.034 * s, 0.016 * s, side * 0.052 * s, boreY, tipZ + 0.02);
   }

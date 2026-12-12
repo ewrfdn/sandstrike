@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config/index.js';
 import { emit } from './bus.js';
 import { clamp, damp, rand } from './utils.js';
-import { clampToGuard } from './world/island-shore.js';
+import { clampToGuard } from './world/maps/island/island-shore.js';
 
 const P = CONFIG.player;
 const LOOT = CONFIG.loot || {};

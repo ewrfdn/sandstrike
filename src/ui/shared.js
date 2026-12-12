@@ -190,8 +190,8 @@ export function fmtMul(value) {
 /** Weapon fire mode → short HUD label. */
 export const WEAPON_MODE_LABELS = {
   auto: 'AUTO',
-  rocket: 'ROCKET',
-  spinup: 'SPIN-UP',
+  rocket: 'NUCLEAR',
+  spinup: 'ROTARY 2400',
   pump: 'PUMP',
 };
 export const weaponModeLabel = (mode) => WEAPON_MODE_LABELS[mode] || String(mode || 'AUTO').toUpperCase();

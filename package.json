@@ -5,10 +5,15 @@
   "type": "module",
   "scripts": {
     "start": "node serve.mjs",
+    "prestart": "node tools/bake/bake.mjs --if-missing",
+    "predev:tools": "node tools/bake/bake.mjs --if-missing",
+    "prebuild:tools": "node tools/bake/bake.mjs --if-missing",
     "dev:tools": "vite dev_tools/ui",
     "build:tools": "vite build dev_tools/ui",
     "preview:tools": "vite preview dev_tools/ui",
-    "build:html": "node scripts/build-standalone.mjs",
+    "build:html": "node tools/bake/bake.mjs --if-missing && node scripts/build-standalone.mjs",
+    "bake": "node tools/bake/bake.mjs",
+    "bake:check": "node tools/bake/bake.mjs --check",
     "check": "node scripts/check.mjs",
     "check:maps": "node scripts/world-check.mjs",
     "qa": "node scripts/qa.mjs",
@@ -20,7 +25,9 @@
     "qa:boss-balance": "node scripts/boss-balance-probe.mjs",
     "qa:standalone": "node scripts/verify-standalone.mjs",
     "qa:devtools": "node scripts/dev-tools-smoke.mjs",
+    "qa:look": "node scripts/look-parity-probe.mjs",
     "qa:editor-api": "node scripts/map-editor-api-test.mjs",
+    "qa:grain": "node scripts/film-grain-probe.mjs",
     "editor:server": "node dev_tools/server/index.mjs"
   },
   "devDependencies": {
@@ -30,5 +37,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^7.3.8"
+  },
+  "dependencies": {
+    "three": "0.187.0"
   }
 }

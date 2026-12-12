@@ -1,418 +1,314 @@
 import * as THREE from 'three';
-import { TAU, matrixFor, rodBetween } from '../core.js';
-import {
-  boltGeo,
-  cylGeo,
-  isPreview,
-  latheGeo,
-  plateGeo,
-  put,
-  rockGeo,
-  sphereGeo,
-  torusGeo,
-  tubeGeo,
-} from './detail.js';
+import { TAU, matrixFor } from '../core.js';
+import { makeRNG, lerp, smoothstep } from '../../utils.js';
+import { emit, latheGeo, plateGeo, rockGeo, torusGeo, tubeGeo } from './detail.js';
 
 export const meta = { id: 'campfire', kind: 'world', group: 'hero', label: '篝火 · CAMPFIRE' };
 
-const FIRE_TILE = 1.5;
-const FIRE_APEX_Y = 1.92; // tripod apex (sail / pot chain hang from here)
-const FIRE_POT_Y = 1.44; // pot centre
-const FIRE_RING_R = 0.7; // stone ring radius (ring diameter ~1.6 m)
+const APEX = 1.92;
+// Hang the pot below the point where the tripod legs taper inside its rim.
+const POT_BASE = 0.84;
+const BAIL_SEAT = 0.236;
+const BAIL_RISE = 0.236;
+const UP = new THREE.Vector3(0, 1, 0);
+const FORWARD = new THREE.Vector3(0, 0, 1);
+const vector = (x, y, z) => new THREE.Vector3(x, y, z);
 
-/** Deterministic 0…1 hash so the prop scatters the same way every build. */
-function hash01(i, seed = 0) {
-  const n = Math.sin(i * 91.7 + seed * 311.7) * 43758.5453;
-  return n - Math.floor(n);
-}
-
-/**
- * Natural stone resting on a surface: rotate first, then drop the geometry so its
- * lowest vertex sits exactly on `baseY` (nothing ever floats or digs in).
- */
-function restingRock(ctx, key, r, opts, x, baseY, z, ry = 0, tiltX = 0, tiltZ = 0, squash = 1) {
-  const geo = rockGeo(r, opts);
-  if (squash !== 1) geo.scale(squash, 1, squash); // compact the lumpy silhouette
-  if (tiltX) geo.rotateX(tiltX);
-  if (tiltZ) geo.rotateZ(tiltZ);
-  if (ry) geo.rotateY(ry);
-  geo.computeBoundingBox();
-  ctx.batcher.add(key, geo, matrixFor(x, baseY - geo.boundingBox.min.y, z));
-  geo.dispose();
-}
-
-/** Tapered log / rod between two points (`rA` at a, `rB` at b). */
-function taperedRod(ctx, key, ax, ay, az, bx, by, bz, rA, rB, radial = 10, tile = 1.4) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const dz = bz - az;
-  const len = Math.hypot(dx, dy, dz);
-  if (len < 1e-4) return;
-  const geo = cylGeo(rB, rA, len, { radial, tile });
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx, dy, dz).divideScalar(len));
-  const m = new THREE.Matrix4().compose(
-    new THREE.Vector3(ax + dx / 2, ay + dy / 2, az + dz / 2), q, new THREE.Vector3(1, 1, 1)
-  );
-  ctx.batcher.add(key, geo, m);
-  geo.dispose();
-}
-
-/**
- * Log whose butt end rests exactly on the ground: solves the butt height for the
- * tilted end disc (radius `rA`), draws the log and returns that butt height.
- */
-function groundRod(ctx, key, ax, az, bx, by, bz, rA, rB, radial = 10, tile = 1.4) {
-  let ay = rA;
-  for (let i = 0; i < 3; i++) {
-    const len = Math.hypot(bx - ax, by - ay, bz - az);
-    const ny = (by - ay) / len;
-    ay = rA * Math.sqrt(Math.max(0, 1 - ny * ny));
+function paint(geo, palette) {
+  const p = geo.attributes.position, n = geo.attributes.normal;
+  const colors = new Float32Array(p.count * 3);
+  const tint = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    palette(tint, p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i));
+    tint.toArray(colors, i * 3);
   }
-  taperedRod(ctx, key, ax, ay, az, bx, by, bz, rA, rB, radial, tile);
-  return ay;
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
 }
 
-/** Flat disc capping a log end (end grain), facing along `dir`. */
-function endDisc(ctx, key, x, y, z, dir, r, radial = 12) {
-  const geo = cylGeo(r, r, 0.016, { radial, tile: 1.0 });
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-  const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(1, 1, 1));
-  ctx.batcher.add(key, geo, m);
-  geo.dispose();
+function projectUV(geo, tile, u = 0, v = 0) {
+  const p = geo.attributes.position, n = geo.attributes.normal;
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    const top = ay >= ax && ay >= az;
+    uv[i * 2] = u + (top || az >= ax ? p.getX(i) : p.getZ(i)) / tile;
+    uv[i * 2 + 1] = v + (top ? p.getZ(i) : p.getY(i)) / tile;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
-/** Iron / bark band around a log at a point along its axis. */
-function logBand(ctx, key, ax, ay, az, bx, by, bz, t, r) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const dz = bz - az;
-  const len = Math.hypot(dx, dy, dz);
-  if (len < 1e-4) return;
-  const dir = new THREE.Vector3(dx, dy, dz).divideScalar(len);
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-  const geo = torusGeo(r, 0.008, { radialSeg: 5, tubularSeg: 14, tile: 0.9 });
-  const m = new THREE.Matrix4().compose(new THREE.Vector3(ax + dx * t, ay + dy * t, az + dz * t), q, new THREE.Vector3(1, 1, 1));
-  ctx.batcher.add(key, geo, m);
-  geo.dispose();
+function add(ctx, c, key, geo, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+  emit(ctx, key, geo, matrixFor(c.x + x, y, c.z + z, rx, ry, rz));
 }
 
-/**
- * Showcase campfire (model stage only): 24 weathered ring stones, pebble and ash
- * ground, a six-log teepee with charred bands and end grain, a glowing coal bed,
- * a lashing-bound cooking tripod, chain-hung pot and a split-log pile.
- */
-function buildCampfireDetail(ctx, c) {
-  const cx = c.x;
-  const cz = c.z;
-
-  // ------------------------------------------------------------- ash ground ---
+function ground(ctx, c, rng, detail) {
   const ash = latheGeo([
-    [0.66, 0], [0.6, 0.006], [0.48, 0.014], [0.34, 0.022], [0.18, 0.028], [0.0, 0.031],
-  ], { segments: 28, tile: FIRE_TILE });
-  put(ctx, 'stoneDark', ash, cx, 0, cz);
-  // scorched ground: flat charred patches (stones lie flat, so no hard plate edges)
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * TAU + hash01(i, 3) * 0.24;
-    const R = 0.18 + hash01(i, 4) * 0.42;
-    restingRock(ctx, i % 3 ? 'dark' : 'stoneDark', 0.09 + hash01(i, 5) * 0.12,
-      { detail: 0, seed: i * 3 + 11, flatten: 0.05, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0.002, cz + Math.sin(a) * R, hash01(i, 6) * TAU, 0, 0, 0.9);
-  }
-  // pale ash drifts against the ring stones
-  for (let i = 0; i < 22; i++) {
-    const a = (i / 22) * TAU + 0.14;
-    const R = 0.55 + hash01(i, 8) * 0.12;
-    put(ctx, 'stoneDark', plateGeo(0.1 + hash01(i, 9) * 0.1, 0.012, 0.06 + hash01(i, 10) * 0.07, { bevel: 0.004, tile: FIRE_TILE }),
-      cx + Math.cos(a) * R, 0.011, cz + Math.sin(a) * R, 0, Math.PI / 2 - a, 0);
-  }
+    [0.65, 0.001], [0.58, 0.007], [0.45, 0.016], [0.25, 0.025], [0, 0.029],
+  ], { segments: detail ? 25 : 16 });
+  projectUV(ash, 0.53);
+  paint(ash, (color, x, y, z) => {
+    const r = Math.hypot(x, z);
+    const patch = Math.sin(x * 21 + Math.sin(z * 11) * 2.8) * Math.cos(z * 19);
+    color.setHex(0x736d65).multiplyScalar(0.58 + 0.34 * r + patch * 0.12);
+  });
+  add(ctx, c, 'fireStone', ash);
 
-  // ------------------------------------------------------------ stone ring ---
-  const ringCount = 24;
-  for (let i = 0; i < ringCount; i++) {
-    const a = (i / ringCount) * TAU + (hash01(i, 11) - 0.5) * 0.09;
-    const R = 0.685 + (hash01(i, 12) - 0.5) * 0.03;
-    const r = 0.14 + hash01(i, 13) * 0.065;
-    restingRock(
-      ctx, i % 6 === 0 ? 'stone' : 'stoneDark', r,
-      { detail: 2, seed: i * 7 + 3, flatten: 0.66, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0, cz + Math.sin(a) * R,
-      Math.PI / 2 - a + (hash01(i, 14) - 0.5) * 0.4,
-      (hash01(i, 15) - 0.5) * 0.2, (hash01(i, 16) - 0.5) * 0.2, 0.86
-    );
-    // chips knocked off the ring stones
-    for (let k = 0; k < 2; k++) {
-      const side = k === 0 ? 0.14 : -0.2;
-      restingRock(ctx, k === 0 ? 'stoneDark' : 'stone', 0.024 + hash01(i, 17 + k) * 0.026, { detail: 0, seed: i * 3 + 9 + k, flatten: 0.6, tile: FIRE_TILE },
-        cx + Math.cos(a + side) * (R + r * 0.68), 0, cz + Math.sin(a + side) * (R + r * 0.68), hash01(i, 18 + k) * TAU, 0, 0, 0.9);
+  const count = detail ? 16 : 12;
+  for (let i = 0; i < count; i++) {
+    const a = (i + (rng() - 0.5) * 0.35) / count * TAU;
+    const r = 0.66 + (rng() - 0.5) * 0.08;
+    const s = 0.137 + 0.044 * rng() + (detail ? 0 : 0.028);
+    const stone = new THREE.DodecahedronGeometry(s);
+    const p = stone.attributes.position;
+    for (let k = 0; k < p.count; k++) {
+      const x = p.getX(k), y = p.getY(k), z = p.getZ(k);
+      const d = 1 + 0.09 * Math.sin((x + y * 0.71 - z * 1.29) * (57 + i));
+      p.setXYZ(k, x * d, y * d, z * d);
     }
+    stone.scale(lerp(0.84, 1.12, rng()), lerp(0.53, 0.76, rng()), lerp(0.80, 1.16, rng()));
+    stone.rotateX((rng() - 0.5) * 0.56);
+    stone.rotateY(rng() * TAU);
+    stone.computeVertexNormals();
+    projectUV(stone, 0.94, rng(), rng());
+    const shade = 0.84 + 0.19 * rng();
+    paint(stone, (color, x, y, z) => {
+      const fireward = -(x * Math.cos(a) + z * Math.sin(a)) / s;
+      const soot = smoothstep(0.11, 0.92, fireward);
+      color.setHex(i % 4 === 0 ? 0xb7b4a8 : 0xc3b39e).multiplyScalar(shade * (1 - 0.54 * soot));
+    });
+    stone.computeBoundingBox();
+    add(ctx, c, 'fireStone', stone, Math.cos(a) * r, -stone.boundingBox.min.y - 0.008, Math.sin(a) * r);
   }
 
-  // ------------------------------------------------------- pebbles + debris ---
-  for (let i = 0; i < 48; i++) {
-    const a = hash01(i, 21) * TAU;
-    const R = 0.18 + hash01(i, 22) * 0.46;
-    restingRock(ctx, i % 3 ? 'stone' : 'stoneDark', 0.018 + hash01(i, 23) * 0.026,
-      { detail: 1, seed: i * 5 + 2, flatten: 0.6, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0.012, cz + Math.sin(a) * R, hash01(i, 24) * TAU);
+  for (let i = 0; i < (detail ? 54 : 27); i++) {
+    const a = rng() * TAU;
+    const warm = i < (detail ? 29 : 13);
+    const r = warm ? rng() ** 0.76 * 0.31 : 0.22 + rng() * 0.57;
+    const s = warm ? lerp(0.023, 0.056, rng()) : lerp(0.013, 0.038, rng());
+    const rock = rockGeo(s, { detail: 0, seed: i * 17 + 81, flatten: 0.58 });
+    rock.rotateY(rng() * TAU);
+    projectUV(rock, warm ? 0.16 : 0.73, rng(), rng());
+    paint(rock, (color) => color.setHex(warm ? 0xb1a59a : i % 3 ? 0x77716a : 0x3c3732));
+    const bed = warm ? 0.030 + 0.070 * (1 - r / 0.31) + rng() * 0.027 : r < 0.58 ? 0.018 : 0;
+    rock.computeBoundingBox();
+    add(ctx, c, warm ? 'fireCoal' : 'fireStone', rock, Math.cos(a) * r, bed - rock.boundingBox.min.y - 0.011, Math.sin(a) * r);
   }
-  for (let i = 0; i < 40; i++) {
-    const a = hash01(i, 25) * TAU;
-    const R = 0.12 + hash01(i, 26) * 0.55;
-    restingRock(ctx, i % 4 ? 'stone' : 'stoneDark', 0.012 + hash01(i, 27) * 0.016,
-      { detail: 0, seed: i * 3 + 5, flatten: 0.55, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0.01, cz + Math.sin(a) * R, hash01(i, 28) * TAU);
-  }
-  // charcoal / bark debris
-  for (let i = 0; i < 20; i++) {
-    const a = hash01(i, 29) * TAU;
-    const R = 0.24 + hash01(i, 30) * 0.5;
-    put(ctx, i % 3 === 0 ? 'dark' : 'woodDark', plateGeo(0.05 + hash01(i, 31) * 0.07, 0.012, 0.02 + hash01(i, 32) * 0.02, { bevel: 0.003, tile: 1.0 }),
-      cx + Math.cos(a) * R, 0.013, cz + Math.sin(a) * R, 0, hash01(i, 33) * TAU, 0);
-  }
+}
 
-  // ---------------------------------------------------------------- fire logs ---
-  const logs = [];
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * TAU + 0.22;
-    const footR = 0.4 + hash01(i, 41) * 0.09;
-    const lift = 0.26 + hash01(i, 42) * 0.07;
-    const fx = cx + Math.cos(a) * footR;
-    const fz = cz + Math.sin(a) * footR;
-    const tx = cx + Math.cos(a + 0.9) * 0.07;
-    const tz = cz + Math.sin(a + 0.9) * 0.07;
-    const rA = 0.072 + hash01(i, 43) * 0.022; // butt end
-    const rB = rA * 0.82; // burning end
-    const footY = groundRod(ctx, 'wood', fx, fz, tx, lift, tz, rA, rB, 12, 1.4);
-    // charred bark bands, end grain discs and a glowing ember tip
-    const dir = new THREE.Vector3(fx - tx, footY - lift, fz - tz).normalize();
-    endDisc(ctx, 'woodDark', fx - dir.x * 0.008, footY - dir.y * 0.008, fz - dir.z * 0.008, dir, rA * 0.97, 10);
-    endDisc(ctx, 'coals', tx, lift, tz, dir.clone().negate(), rB * 0.9, 8);
-    logBand(ctx, 'woodDark', fx, footY, fz, tx, lift, tz, 0.34, rA * 1.02);
-    logBand(ctx, 'woodDark', fx, footY, fz, tx, lift, tz, 0.68, rB * 1.05);
-    logs.push([fx, fz, tx, tz]);
+function log(ctx, c, start, end, radius, seed, burning, detail) {
+  const axis = end.clone().sub(start);
+  const length = axis.length();
+  axis.normalize();
+  const body = new THREE.CylinderGeometry(radius * (burning ? 0.70 : 0.87), radius, length, detail ? 11 : 7, burning ? 5 : 2, true);
+  const p = body.attributes.position, uv = body.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    const angle = Math.atan2(z, x);
+    const dent = 1 + 0.065 * Math.sin(angle * 3 + seed) + 0.055 * Math.sin(angle * 5 - seed);
+    p.setX(i, x * dent);
+    p.setZ(i, z * dent);
+    uv.setXY(i, seed * 0.21 + uv.getX(i) * radius * 5.7, seed * 0.31 + uv.getY(i) * length * 1.9);
   }
+  body.computeVertexNormals();
+  paint(body, (color, x, y, z) => {
+    const char = burning ? smoothstep(0.22, 0.96, y / length + 0.5 + 0.17 * Math.sin(x * 31 + z * 36)) : 0;
+    color.setHex(burning ? 0xd3baa1 : 0xe5d2b5).multiplyScalar((0.83 + 0.12 * Math.sin(seed * 3.3)) * (1 - char * 0.82));
+  });
+  const q = new THREE.Quaternion().setFromUnitVectors(UP, axis);
+  const midpoint = start.clone().lerp(end, 0.5).add(vector(c.x, 0, c.z));
+  const one = vector(1, 1, 1);
+  emit(ctx, 'fireBark', body, new THREE.Matrix4().compose(midpoint, q, one));
 
-  // ------------------------------------------------------------- coal bed ---
-  const bed = sphereGeo(0.33, { segW: 12, segH: 9, tile: FIRE_TILE });
-  ctx.batcher.add('coals', bed, matrixFor(cx, 0.138, cz, 0, 0, 0, 1, 0.4, 1));
-  bed.dispose();
-  for (let i = 0; i < 76; i++) {
-    const a = hash01(i, 51) * TAU;
-    const R = hash01(i, 52) ** 0.7 * 0.3;
-    restingRock(ctx, 'coals', 0.018 + hash01(i, 53) * 0.03,
-      { detail: 0, seed: i * 5 + 7, flatten: 0.7, tile: 1.0 },
-      cx + Math.cos(a) * R, 0.132 + 0.13 * Math.sqrt(Math.max(0, 1 - (R / 0.33) ** 2)), cz + Math.sin(a) * R, hash01(i, 54) * TAU);
+  for (const [point, outward, r, hot] of [
+    [start, axis.clone().negate(), radius, false],
+    [end, axis, radius * (burning ? 0.73 : 0.89), burning],
+  ]) {
+    const disc = new THREE.CircleGeometry(r, detail ? 11 : 7);
+    if (hot) projectUV(disc, 0.24, 0.34, 0.12);
+    paint(disc, (color) => color.setHex(hot ? 0x756960 : 0xe2d1bb));
+    const t = point.clone().add(vector(c.x, 0, c.z));
+    emit(ctx, hot ? 'fireCoal' : 'fireEndgrain', disc,
+      new THREE.Matrix4().compose(t, new THREE.Quaternion().setFromUnitVectors(FORWARD, outward), one));
   }
-  // charred sticks poking out of the coal bed
-  for (let i = 0; i < 8; i++) {
-    const a = hash01(i, 55) * TAU;
-    const R = 0.1 + hash01(i, 56) * 0.18;
-    taperedRod(ctx, 'dark', cx + Math.cos(a) * R, 0.1, cz + Math.sin(a) * R,
-      cx + Math.cos(a + 0.5) * (R + 0.12), 0.16 + hash01(i, 57) * 0.08, cz + Math.sin(a + 0.5) * (R + 0.12),
-      0.014, 0.008, 5, 0.8);
-  }
+}
 
-  // --------------------------------------------------------- cooking tripod ---
-  const legs = [];
+function wood(ctx, c, rng, detail) {
+  const fuel = detail ? 6 : 5;
+  for (let i = 0; i < fuel; i++) {
+    const a = (i + (rng() - 0.5) * 0.24) / fuel * TAU;
+    const r = 0.38 + rng() * 0.10;
+    const thick = 0.056 + rng() * 0.025;
+    log(ctx, c, vector(Math.cos(a) * r, thick * 1.02, Math.sin(a) * r),
+      vector(Math.cos(a + 0.68) * 0.068, 0.19 + rng() * 0.12, Math.sin(a + 0.68) * 0.068), thick, i + 2, true, detail);
+  }
+  const pileA = 2.5;
+  const radial = vector(Math.cos(pileA), 0, Math.sin(pileA));
+  const tangent = vector(-radial.z, 0, radial.x);
+  for (let i = 0; i < (detail ? 9 : 5); i++) {
+    const layer = Math.floor(i / 4);
+    const across = ((i % 4) - 1.2 + layer * 0.48) * 0.083;
+    const thick = 0.036 + rng() * 0.016;
+    const mid = radial.clone().multiplyScalar(0.88 + across);
+    mid.y = thick + layer * 0.069;
+    mid.addScaledVector(tangent, (rng() - 0.5) * 0.09);
+    const len = 0.19 + rng() * 0.084;
+    log(ctx, c, mid.clone().addScaledVector(tangent, -len), mid.clone().addScaledVector(tangent, len),
+      thick, i + 19, false, detail);
+  }
+}
+
+function iron(geo, low = 0x393433, high = 0x646362) {
+  const dark = new THREE.Color(low), light = new THREE.Color(high);
+  return paint(geo, (color, x, y, z) => {
+    const variation = 0.50 + Math.sin(x * 29 + z * 21) * Math.sin(y * 37 - x * 8) * 0.18;
+    color.copy(dark).lerp(light, variation);
+  });
+}
+
+function cookingRig(ctx, c, detail) {
+  const ring = (radius, wire, segments = 16) => iron(torusGeo(radius, wire, { radialSeg: 6, tubularSeg: segments, tile: 0.53 }));
   for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * TAU + 0.4;
-    const footX = cx + Math.cos(a) * 0.66;
-    const footZ = cz + Math.sin(a) * 0.66;
-    rodBetween(ctx, 'metalDark', footX, 0.03, footZ, cx, FIRE_APEX_Y, cz, 0.032, 8);
-    legs.push([footX, footZ, a]);
-    // iron shoe at the foot of each leg
-    put(ctx, 'rust', plateGeo(0.1, 0.026, 0.1, { bevel: 0.008, tile: 0.8 }), footX, 0.021, footZ, 0, Math.PI / 2 - a, 0);
+    const a = i / 3 * TAU + 0.40;
+    const rx = Math.cos(a), rz = Math.sin(a);
+    const foot = vector(rx * 0.66, 0.025, rz * 0.66);
+    const points = [foot, vector(rx * 0.31, 1.0, rz * 0.31), vector(rx * 0.025, APEX, rz * 0.025)];
+    add(ctx, c, 'fireIron', iron(tubeGeo(points, 0.025, { tubularSeg: detail ? 8 : 4, radialSeg: detail ? 8 : 5, tile: 0.49 })));
+    add(ctx, c, 'fireIron', iron(plateGeo(0.092, 0.023, 0.071, { bevel: 0.006, tile: 0.53 })), foot.x, 0.011, foot.z, 0, a);
   }
-  // lashings binding the three legs together under the apex
-  for (const yy of [FIRE_APEX_Y - 0.12, FIRE_APEX_Y - 0.08, FIRE_APEX_Y - 0.04]) {
-    const wrap = torusGeo(0.052, 0.015, { radialSeg: 5, tubularSeg: 16, tile: 0.9 });
-    put(ctx, 'wood', wrap, cx, yy, cz, Math.PI / 2, 0, 0);
+  for (let i = 0; i < (detail ? 5 : 3); i++) {
+    add(ctx, c, 'fireRope', torusGeo(0.052 - i * 0.0016, 0.0085, { radialSeg: 5, tubularSeg: 14, tile: 0.10 }),
+      0, APEX - 0.108 + i * 0.017, 0, Math.PI / 2 + Math.sin(i) * 0.065);
   }
-  // rope ends hanging off the lashing
-  for (let i = 0; i < 2; i++) {
-    const a = 1.2 + i * 2.1;
-    const pts = [];
-    for (let n = 0; n <= 4; n++) {
-      const d = (n / 4) * 0.22;
-      pts.push(new THREE.Vector3(
-        cx + Math.cos(a + n * 0.06) * (0.06 + d * 0.06), FIRE_APEX_Y - 0.1 - d, cz + Math.sin(a + n * 0.06) * (0.06 + d * 0.06)
-      ));
-    }
-    put(ctx, 'wood', tubeGeo(pts, 0.011, { tubularSeg: 8, radialSeg: 4, tile: 0.9 }), 0, 0, 0);
+  const chainTop = APEX - 0.022;
+  const chainBottom = POT_BASE + BAIL_SEAT + BAIL_RISE + 0.016;
+  const links = Math.ceil((chainTop - chainBottom) / 0.033) + 1;
+  const link = iron(torusGeo(0.018, 0.0048, { radialSeg: 4, tubularSeg: detail ? 10 : 8, tile: 0.53 }));
+  for (let i = 0; i < links; i++) {
+    const y = lerp(chainTop, chainBottom, i / (links - 1));
+    ctx.batcher.add('fireIron', link, matrixFor(c.x, y, c.z, 0, (i % 2) * Math.PI / 2));
   }
-  // mid-leg rope wraps
-  for (const [fx, fz, a] of legs) {
-    const mx = fx * 0.42 + cx * 0.58;
-    const mz = fz * 0.42 + cz * 0.58;
-    const my = FIRE_APEX_Y * 0.58;
-    const wrap = torusGeo(0.038, 0.011, { radialSeg: 5, tubularSeg: 10, tile: 0.9 });
-    put(ctx, 'wood', wrap, mx, my, mz, Math.PI / 2 - 0.55, Math.PI / 2 - a, 0);
-  }
-  const apexRing = torusGeo(0.08, 0.017, { radialSeg: 6, tubularSeg: 16, tile: 0.8 });
-  put(ctx, 'metalDark', apexRing, cx, FIRE_APEX_Y, cz, Math.PI / 2, 0, 0);
+  link.dispose();
 
-  // ------------------------------------------------------- chain + campfire pot ---
-  const bailTop = FIRE_POT_Y + 0.28;
-  const linkCount = 7;
-  for (let i = 0; i < linkCount; i++) {
-    const t = i / (linkCount - 1);
-    const yy = FIRE_APEX_Y - 0.03 - t * (FIRE_APEX_Y - 0.03 - bailTop);
-    const link = torusGeo(0.024, 0.006, { radialSeg: 4, tubularSeg: 9, tile: 0.6 });
-    put(ctx, 'metalDark', link, cx, yy, cz, i % 2 === 0 ? Math.PI / 2 : 0, 0, 0);
-  }
-  const potProfile = [
-    [0.02, 0], [0.155, 0.004], [0.205, 0.03], [0.225, 0.09], [0.222, 0.16],
-    [0.208, 0.215], [0.218, 0.24], [0.228, 0.258], [0.212, 0.278],
-  ].map(([r, yy]) => [r, yy + FIRE_POT_Y - 0.14]);
-  put(ctx, 'metal', latheGeo(potProfile, { segments: 22, tile: 0.9 }), cx, 0, cz);
-  // rim, rivets and bail
-  put(ctx, 'metal', torusGeo(0.216, 0.011, { radialSeg: 5, tubularSeg: 16, tile: 0.7 }), cx, FIRE_POT_Y + 0.135, cz, Math.PI / 2, 0, 0);
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * TAU + 0.2;
-    const bolt = boltGeo(0.014, 0.011, { tile: 0.5 });
-    put(ctx, 'rust', bolt, cx + Math.cos(a) * 0.228, FIRE_POT_Y + 0.02, cz + Math.sin(a) * 0.228, Math.PI / 2, a, 0);
-  }
-  const bailPts = [];
-  for (let n = 0; n <= 8; n++) {
-    const ang = Math.PI * (n / 8);
-    bailPts.push(new THREE.Vector3(cx - Math.cos(ang) * 0.19, FIRE_POT_Y + 0.135 + Math.sin(ang) * 0.15, cz));
-  }
-  put(ctx, 'metalDark', tubeGeo(bailPts, 0.012, { tubularSeg: 18, radialSeg: 4, tile: 0.7 }), 0, 0, 0);
+  // The profile wraps from the outside, over the lip and down into the pot.
+  const profile = [
+    [0, 0.010], [0.126, 0.008], [0.182, 0.019], [0.210, 0.058], [0.222, 0.130],
+    [0.216, 0.216], [0.217, 0.243], [0.228, 0.249], [0.228, 0.259], [0.215, 0.269],
+    [0.203, 0.258], [0.206, 0.228], [0.207, 0.133], [0.197, 0.073],
+    [0.172, 0.038], [0.080, 0.033], [0, 0.033],
+  ];
+  const pot = latheGeo(profile, { segments: detail ? 36 : 18, tile: 0.55 });
+  const bottom = new THREE.Color(0x2b2929), shoulder = new THREE.Color(0x78736a);
+  const soot = new THREE.Color(0x292929), oxide = new THREE.Color(0x765144);
+  paint(pot, (color, x, y, z, nx, ny, nz) => {
+    const inside = x * nx + z * nz < -0.015 || ny > 0.72 && y < 0.15;
+    const mottle = 0.5 + 0.5 * Math.sin(31 * x + 29 * z) * Math.cos(y * 59 - x * 12);
+    if (inside) color.copy(soot).multiplyScalar(0.62 + 0.34 * mottle);
+    else {
+      const heat = smoothstep(0.045, 0.28, y + (mottle - 0.5) * 0.055);
+      color.copy(bottom).lerp(shoulder, heat * 0.93);
+      color.lerp(oxide, mottle * (1 - heat) * 0.26);
+    }
+    if (y > 0.247) color.multiplyScalar(1.12);
+  });
+  add(ctx, c, 'fireIron', pot, 0, POT_BASE);
+
   for (const s of [-1, 1]) {
-    put(ctx, 'metalDark', plateGeo(0.03, 0.05, 0.02, { bevel: 0.006, tile: 0.5 }), cx + s * 0.19, FIRE_POT_Y + 0.14, cz, 0, 0, 0);
+    add(ctx, c, 'fireIron', iron(plateGeo(0.026, 0.065, 0.05, { bevel: 0.005, tile: 0.31 })),
+      s * 0.212, POT_BASE + 0.216, 0);
+    add(ctx, c, 'fireIron', ring(0.020, 0.005, 10), s * 0.221, POT_BASE + 0.232, 0);
   }
-  // ladle hanging off the bail
-  taperedRod(ctx, 'metalDark', cx + 0.12, FIRE_POT_Y + 0.29, cz + 0.02, cx + 0.16, FIRE_POT_Y + 0.05, cz + 0.06, 0.009, 0.007, 5, 0.6);
-  put(ctx, 'metalDark', latheGeo([
-    [0.001, 0], [0.032, 0.004], [0.043, 0.022], [0.038, 0.04], [0.001, 0.045],
-  ], { segments: 12, tile: 0.5 }), cx + 0.165, FIRE_POT_Y - 0.06, cz + 0.06, Math.PI, 0, 0);
-
-  // ------------------------------------------------------- split-log woodpile ---
-  const pileA = 2.5;
-  const pileR = 0.77;
-  const pileX = cx + Math.cos(pileA) * pileR;
-  const pileZ = cz + Math.sin(pileA) * pileR;
-  const tang = new THREE.Vector3(-Math.sin(pileA), 0, Math.cos(pileA));
-  const rad = new THREE.Vector3(Math.cos(pileA), 0, Math.sin(pileA));
-  for (let i = 0; i < 11; i++) {
-    const layer = i < 4 ? 0 : i < 7 ? 1 : 2;
-    const idx = layer === 0 ? i : layer === 1 ? i - 4 : i - 7;
-    const across = (layer === 0 ? idx - 1.5 : idx - 1) * 0.075 + (hash01(i, 61) - 0.5) * 0.02;
-    const yy = 0.062 + layer * 0.095 + hash01(i, 62) * 0.008;
-    const len = 0.42 + hash01(i, 63) * 0.16;
-    const dirSign = hash01(i, 64) > 0.5 ? 1 : -1;
-    const ax = pileX + rad.x * across - tang.x * (len / 2) * dirSign;
-    const az = pileZ + rad.z * across - tang.z * (len / 2) * dirSign;
-    const bx = pileX + rad.x * across + tang.x * (len / 2) * dirSign;
-    const bz = pileZ + rad.z * across + tang.z * (len / 2) * dirSign;
-    const rr = 0.042 + hash01(i, 65) * 0.016;
-    taperedRod(ctx, 'wood', ax, yy, az, bx, yy, bz, rr, rr * 0.95, 8, 1.4);
-    endDisc(ctx, 'woodDark', ax, yy, az, tang.clone().multiplyScalar(-dirSign), rr * 0.96, 8);
-    endDisc(ctx, 'woodDark', bx, yy, bz, tang.clone().multiplyScalar(dirSign), rr * 0.95, 8);
-    // split face
-    put(ctx, 'woodDark', plateGeo(len * 0.86, 0.016, rr * 1.1, { bevel: 0.004, tile: 1.2 }),
-      pileX + rad.x * across, yy + rr * 0.55, pileZ + rad.z * across, 0, pileA, 0);
+  const bail = [];
+  for (let i = 0; i <= 10; i++) {
+    const a = i / 10 * Math.PI;
+    bail.push(vector(Math.cos(a) * 0.213, POT_BASE + BAIL_SEAT + Math.sin(a) * BAIL_RISE, 0));
   }
-  // poker leant on the ring stones
-  groundRod(ctx, 'metalDark', cx + 0.78, cz - 0.36, cx + 0.26, 0.62, cz - 0.12, 0.012, 0.009, 5, 0.7);
-  put(ctx, 'metalDark', torusGeo(0.035, 0.009, { radialSeg: 4, tubularSeg: 9, tile: 0.5 }), cx + 0.79, 0.05, cz - 0.36, 0.4, 0.6, 0);
-
-  ctx.req.lights.push({ x: c.x, y: 0.8, z: c.z, color: 0xff7a2f, intensity: 6.5, distance: 7.5, kind: 'fire' });
-  ctx.req.lanterns.push({ x: c.x, y: 0.5, z: c.z, kind: 'fire', size: 0.5 });
-  ctx.req.smoke.push({ x: c.x, y: 0.7, z: c.z, spread: 0.6, rate: 0.5, count: 24, rise: 2.6, color: 0x6a5a48, scale: 0.9 });
-}
-
-/**
- * Map LOD campfire (in-game, `ctx.stage` undefined): same silhouette — stone ring,
- * log teepee, coal bed, tripod + chain-hung pot and the split-log pile — at a few
- * thousand triangles for the single courtyard instance.
- */
-function buildCampfireLod(ctx, c) {
-  const cx = c.x;
-  const cz = c.z;
-
-  // ash bed
-  put(ctx, 'stoneDark', latheGeo([
-    [0.6, 0], [0.5, 0.008], [0.32, 0.018], [0.0, 0.024],
-  ], { segments: 16, tile: FIRE_TILE }), cx, 0, cz);
-  // stone ring
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * TAU + (hash01(i, 11) - 0.5) * 0.12;
-    const R = FIRE_RING_R + (hash01(i, 12) - 0.5) * 0.04;
-    const r = 0.145 + hash01(i, 13) * 0.065;
-    restingRock(ctx, i % 4 === 0 ? 'stone' : 'stoneDark', r, { detail: 1, seed: i * 7 + 3, flatten: 0.66, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0, cz + Math.sin(a) * R, Math.PI / 2 - a, (hash01(i, 15) - 0.5) * 0.2, (hash01(i, 16) - 0.5) * 0.2, 0.88);
-  }
-  // pebbles
-  for (let i = 0; i < 22; i++) {
-    const a = hash01(i, 21) * TAU;
-    const R = 0.18 + hash01(i, 22) * 0.44;
-    restingRock(ctx, i % 3 ? 'stone' : 'stoneDark', 0.016 + hash01(i, 23) * 0.024,
-      { detail: 0, seed: i * 5 + 2, flatten: 0.6, tile: FIRE_TILE },
-      cx + Math.cos(a) * R, 0.012, cz + Math.sin(a) * R, hash01(i, 24) * TAU);
-  }
-  // log teepee
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * TAU + 0.22;
-    const footR = 0.4 + hash01(i, 41) * 0.09;
-    groundRod(ctx, 'wood', cx + Math.cos(a) * footR, cz + Math.sin(a) * footR,
-      cx + Math.cos(a + 0.9) * 0.07, 0.26 + hash01(i, 42) * 0.07, cz + Math.sin(a + 0.9) * 0.07,
-      0.075, 0.062, 7, 1.4);
-  }
-  // coal bed + lumps
-  const bed = sphereGeo(0.33, { segW: 8, segH: 6, tile: FIRE_TILE });
-  ctx.batcher.add('coals', bed, matrixFor(cx, 0.138, cz, 0, 0, 0, 1, 0.4, 1));
-  bed.dispose();
-  for (let i = 0; i < 16; i++) {
-    const a = hash01(i, 51) * TAU;
-    const R = hash01(i, 52) ** 0.7 * 0.28;
-    restingRock(ctx, 'coals', 0.018 + hash01(i, 53) * 0.026, { detail: 0, seed: i * 5 + 7, flatten: 0.7, tile: 1.0 },
-      cx + Math.cos(a) * R, 0.132 + 0.13 * Math.sqrt(Math.max(0, 1 - (R / 0.33) ** 2)), cz + Math.sin(a) * R, hash01(i, 54) * TAU);
-  }
-  // cooking tripod
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * TAU + 0.4;
-    rodBetween(ctx, 'metalDark', cx + Math.cos(a) * 0.66, 0.03, cz + Math.sin(a) * 0.66, cx, FIRE_APEX_Y, cz, 0.032, 5);
-  }
-  const apexRing = torusGeo(0.08, 0.017, { radialSeg: 4, tubularSeg: 10, tile: 0.8 });
-  put(ctx, 'metalDark', apexRing, cx, FIRE_APEX_Y, cz, Math.PI / 2, 0, 0);
-  for (let i = 0; i < 4; i++) {
-    const yy = FIRE_APEX_Y - 0.1 + i * 0.035;
-    const link = torusGeo(0.022, 0.005, { radialSeg: 3, tubularSeg: 7, tile: 0.6 });
-    put(ctx, 'metalDark', link, cx, yy, cz, i % 2 === 0 ? Math.PI / 2 : 0, 0, 0);
-  }
-  // pot + bail
-  put(ctx, 'metal', cylGeo(0.222, 0.18, 0.28, { radial: 10, tile: 0.9 }), cx, FIRE_POT_Y, cz);
-  const bailPts = [];
-  for (let n = 0; n <= 5; n++) {
-    const ang = Math.PI * (n / 5);
-    bailPts.push(new THREE.Vector3(cx - Math.cos(ang) * 0.19, FIRE_POT_Y + 0.135 + Math.sin(ang) * 0.15, cz));
-  }
-  put(ctx, 'metalDark', tubeGeo(bailPts, 0.012, { tubularSeg: 10, radialSeg: 4, tile: 0.7 }), 0, 0, 0);
-  // split-log pile
-  const pileA = 2.5;
-  const pileX = cx + Math.cos(pileA) * 0.77;
-  const pileZ = cz + Math.sin(pileA) * 0.77;
-  const tang = new THREE.Vector3(-Math.sin(pileA), 0, Math.cos(pileA));
-  const rad = new THREE.Vector3(Math.cos(pileA), 0, Math.sin(pileA));
-  for (let i = 0; i < 5; i++) {
-    const across = (i - 2) * 0.08;
-    const yy = 0.055 + (i > 2 ? 0.088 : 0);
-    const len = 0.44;
-    const ax = pileX + rad.x * across - tang.x * (len / 2);
-    const az = pileZ + rad.z * across - tang.z * (len / 2);
-    taperedRod(ctx, 'wood', ax, yy, az, ax + tang.x * len, yy, az + tang.z * len, 0.05, 0.048, 6, 1.4);
+  add(ctx, c, 'fireIron', iron(tubeGeo(bail, 0.0087, { tubularSeg: detail ? 18 : 10, radialSeg: 5, tile: 0.45 })));
+  if (detail) {
+    add(ctx, c, 'fireIron', iron(tubeGeo([vector(0.74, 0.022, -0.33), vector(0.59, 0.13, -0.23), vector(0.42, 0.27, -0.12)],
+      0.009, { tubularSeg: 6, radialSeg: 5, tile: 0.36 })));
   }
 }
 
-/** Preview builder (stage/WebUI): applies the stage layout, then builds the model. */
+/** Soft intersecting flame tongues above the coals; one mesh, no shadow casters. */
+function addFlames(ctx, c) {
+  const positions = [], uvs = [], phase = [], indices = [];
+  for (const [i, [x, z, w, h, a]] of [
+    [0, 0.035, 0.38, 0.47, 0.26], [-0.064, -0.026, 0.33, 0.43, 1.41], [0.079, 0.012, 0.27, 0.35, 2.51],
+  ].entries()) {
+    for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+      const side = (u - 0.5) * w;
+      positions.push(x + side * Math.cos(a), 0.092 + v * h, z + side * Math.sin(a));
+      uvs.push(u, v);
+      phase.push(i * 1.92);
+    }
+    const k = i * 4;
+    indices.push(k, k + 1, k + 2, k, k + 2, k + 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aPhase', new THREE.Float32BufferAttribute(phase, 1));
+  geo.setIndex(indices);
+  const material = new THREE.ShaderMaterial({
+    name: 'campfireFlame', side: THREE.DoubleSide, transparent: true, depthWrite: false,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      varying vec2 vFlame;
+      varying float vPhase;
+      void main() {
+        vFlame = uv;
+        vPhase = aPhase;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vFlame;
+      varying float vPhase;
+      void main() {
+        float t = uTime * 3.6 + vPhase;
+        float h = vFlame.y / (0.73 + 0.15 * sin(t) + 0.07 * sin(t * 2.31 + 2.));
+        if (h >= 1.) discard;
+        float center = h * (0.42 * sin(h * 5.3 - t) + 0.24 * sin(h * 10. - 1.28 * t));
+        float w = 0.88 * pow(1. - h, 1.12) * smoothstep(0., 0.19, h + .04);
+        float edge = w - abs(vFlame.x * 2. - 1. - center);
+        float a = smoothstep(0., 0.19, edge) * smoothstep(0., .10, h) * (1. - smoothstep(.58, 1., h));
+        float hot = (1. - smoothstep(.09, .46, h)) * smoothstep(.08, .56, edge);
+        vec3 col = mix(vec3(1.2,.115,.009), vec3(2.2,1.10,.25), hot);
+        gl_FragColor = vec4(col, a * .75);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = 'campfire-flames';
+  mesh.position.set(c.x, 0, c.z);
+  mesh.userData.collide = false;
+  mesh.onBeforeRender = () => { material.uniforms.uTime.value = performance.now() * 0.001; };
+  ctx.scene.add(mesh);
+  ctx.objects.push(mesh);
+  ctx.disposables.push(geo);
+  ctx.materialsCustom.push(material);
+}
+
 export function build(ctx) {
   buildWorld(ctx);
 }
 
-/** Map assembly builder: builds every instance from ctx.data.layout. */
 export function buildWorld(ctx) {
   const c = ctx.data.layout.hero.campfire;
-  if (isPreview(ctx)) buildCampfireDetail(ctx, c);
-  else buildCampfireLod(ctx, c);
+  const detail = ctx.stage === true;
+  const rng = makeRNG(96439);
+  ground(ctx, c, rng, detail);
+  wood(ctx, c, rng, detail);
+  cookingRig(ctx, c, detail);
+  addFlames(ctx, c);
+  if (detail) {
+    ctx.req.lights.push({ x: c.x, y: 0.38, z: c.z, color: 0xff984c, intensity: 0.61, distance: 2.7, kind: 'fire' });
+    ctx.req.lanterns.push({ x: c.x, y: 0.19, z: c.z, kind: 'fire', size: 0.12 });
+  }
+  ctx.req.smoke.push({ x: c.x, y: 0.51, z: c.z, spread: 0.26, rate: 0.6, count: 15, rise: 1.55, color: 0x716e64, scale: 0.46 });
 }

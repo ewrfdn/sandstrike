@@ -14,34 +14,36 @@
  *   world.mapBounds, world.landmarks, world.mapId, world.mapName, world.placementCount,
  *   world.update(dt, time), world.dispose(), world.debug.ctx
  */
+import * as THREE from 'three';
 import { clamp } from '../utils.js';
 import { createTextureLibrary } from '../textures.js';
-import { QUALITY_SETTINGS } from './quality.js';
-import { StaticBatcher } from './batcher.js';
-import { createMaterials } from './materials.js';
-import { buildSky, buildEnvironment } from './sky.js';
-import { buildLights } from './lights.js';
-import { buildGroundAndTerrain } from './terrain.js';
-import { buildIslandTerrain } from './island-terrain.js';
-import { buildIslandWater } from './island-water.js';
-import { buildIslandAmbience } from './island-ambience.js';
-import { buildIslandProps } from './island-props.js';
-import { buildIslandScatter } from './island-scatter.js';
-import { ensureBatches, buildArchitecture } from './architecture.js';
-import { buildProps } from './props.js';
+import { QUALITY_SETTINGS } from './shared/quality.js';
+import { StaticBatcher } from './shared/batcher.js';
+import { createMaterials } from './shared/materials.js';
+import { buildSky, buildEnvironment } from '../core/render/sky.js';
+import { buildLights } from './shared/lights.js';
+import { buildGroundAndTerrain } from './maps/outpost/terrain.js';
+import { buildIslandTerrain } from './maps/island/island-terrain.js';
+import { buildIslandWater } from './maps/island/island-water.js';
+import { buildIslandAmbience } from './maps/island/island-ambience.js';
+import { buildIslandProps } from './maps/island/island-props.js';
+import { buildIslandScatter } from './maps/island/island-scatter.js';
+import { ensureBatches, buildArchitecture } from './maps/outpost/architecture.js';
+import { buildProps } from './maps/outpost/props.js';
 import {
   buildCloths,
   buildDecalsAndPosters,
   buildLanterns,
   buildPracticalLights,
   buildSiteDressing,
-} from './dressing.js';
-import { buildDust, buildSmoke } from './ambience.js';
-import { updateWorld, disposeWorld } from './update.js';
-import { setFoliageWindScale } from './foliage-fx.js';
+} from './shared/dressing.js';
+import { buildDust, buildSmoke } from './shared/ambience.js';
+import { updateWorld, disposeWorld } from './shared/update.js';
+import { getFoliageDepthMaterial, setFoliageWindScale } from './maps/island/foliage-fx.js';
+import { CascadedShadows } from '../core/render/csm.js';
 import { loadMap, listMaps, DEFAULT_MAP_ID } from './data/index.js';
-import { buildPlacements } from './placements.js';
-import { buildLiftedGroups, disposeLiftedGroup } from './lifted.js';
+import { buildPlacements } from './shared/placements.js';
+import { buildLiftedGroups, disposeLiftedGroup } from './shared/lifted.js';
 
 /** Format identifier of the map JSON parts consumed by the data layer. */
 export const MAP_FORMAT = 'sandstrike/map@1';
@@ -232,52 +234,12 @@ export async function createWorld(
   buildEnvironment(ctx);
   await nextFrame();
 
-  if (islandStyle) {
-    // ---------------------------------------------------------- tropical island
-    report(0.6, 'SHAPING THE ATOLL');
-    buildIslandTerrain(ctx);
-    await nextFrame();
-
-    report(0.69, 'RAISING THE VILLAGE & RUINS');
-    ensureBatches(ctx);
-    buildIslandProps(ctx);
-    buildIslandScatter(ctx);
-    await nextFrame();
-
-    report(0.8, 'FILLING THE LAGOON');
-    buildIslandWater(ctx);
-    buildIslandAmbience(ctx);
-    await nextFrame();
-
-    report(0.87, 'LIGHTING THE CAMPFIRES');
-    buildSiteDressing(ctx);
-    buildLanterns(ctx);
-    buildPracticalLights(ctx);
-    buildSmoke(ctx);
-    await nextFrame();
-  } else {
-    report(0.6, 'SCULPTING DUNES');
-    buildGroundAndTerrain(ctx);
-    await nextFrame();
-
-    report(0.68, 'RAISING WALLS & GATES');
-    buildArchitecture(ctx);
-    await nextFrame();
-
-    report(0.77, 'DRESSING THE OUTPOST');
-    buildProps(ctx);
-    buildSiteDressing(ctx);
-    await nextFrame();
-
-    report(0.85, 'HANGING CLOTH & STENCILS');
-    buildCloths(ctx);
-    buildDecalsAndPosters(ctx);
-    buildLanterns(ctx);
-    buildPracticalLights(ctx);
-    buildDust(ctx);
-    buildSmoke(ctx);
-    await nextFrame();
-  }
+  // The map module owns everything style-specific. The facade keeps the shared
+  // pipeline: textures, materials, sky, lights, batching, placements, lifts.
+  const mapModule = islandStyle
+    ? await import('./maps/island/index.js')
+    : await import('./maps/outpost/index.js');
+  await mapModule[islandStyle ? 'buildIslandMap' : 'buildOutpostMap'](ctx, { report, nextFrame });
 
   // Editor-placed props go in as their own scene groups (NOT part of the world batcher):
   // v1 placements are visual-only (no collision) and the editor needs them addressable.
@@ -322,6 +284,17 @@ export async function createWorld(
   if (ctx.ground && !ctx.collideMeshes.includes(ctx.ground)) ctx.collideMeshes.push(ctx.ground);
   ctx.collideMeshes = ctx.collideMeshes.filter((o) => o && o.isObject3D);
 
+  // Shadow capability: give the engine the one thing it cannot know — how a
+  // surface material builds its alpha-tested depth twin — then let it walk the
+  // finished scene and fill in `customDepthMaterial` for anything that missed it
+  // (instanced leaves already get one at construction; scattered cards do not).
+  if (ctx.shadowSystem) {
+    ctx.shadowSystem.registerDepthProvider((material) =>
+      material?.userData?.foliageFx ? getFoliageDepthMaterial(material) : null
+    );
+    ctx.shadowTwinCount = ctx.shadowSystem.applyDepthTwins(scene);
+  }
+
   report(1, islandStyle ? 'ATOLL SECURED' : 'SECTOR SECURED');
 
   if (typeof window !== 'undefined') {
@@ -357,8 +330,42 @@ export async function createWorld(
     groundHeight: typeof ctx.groundHeight === 'function' ? ctx.groundHeight : undefined,
     shore: islandStyle ? ctx.shoreGuard : undefined,
     shoreProfile: islandStyle ? ctx.shoreProfile : undefined,
-    update(dt, time) {
-      updateWorld(ctx, dt ?? 0.016, time ?? performance.now() / 1000);
+    update(dt, time, camera) {
+      if (ctx.cascades) {
+        if (camera && ctx.cascades.camera !== camera) ctx.cascades.setCamera(camera);
+        ctx.cascades.update();
+      }
+      updateWorld(ctx, dt ?? 0.016, time ?? performance.now() / 1000, camera);
+    },
+    /**
+     * Swap the single shadow map for cascaded shadow maps (engine capability,
+     * `src/core/render/csm.js`). Must run after the world is built: it removes
+     * the plain sun light and patches the materials that are already in the
+     * scene. Opt-in until the custom-shader families are migrated.
+     */
+    enableCascades(camera, options = {}) {
+      if (ctx.cascades) return ctx.cascades;
+      const sun = ctx.sun;
+      if (!sun || !camera) return null;
+      const direction = new THREE.Vector3().subVectors(sun.position, sun.target.position).normalize();
+      const cascades = new CascadedShadows({
+        scene,
+        camera,
+        sun,
+        lightDirection: direction,
+        cascades: options.cascades ?? 3,
+        maxFar: options.maxFar ?? 96,
+        shadowMapSize: options.shadowMapSize ?? (QUALITY_SETTINGS[ctx.quality] ?? QUALITY_SETTINGS.high).shadowMap,
+        intensity: options.intensity ?? sun.intensity,
+        color: options.color ?? sun.color,
+        bias: sun.shadow?.bias ?? -0.0004,
+      });
+      cascades.registerScene(scene);
+      ctx.cascades = cascades;
+      ctx.sun = cascades.sun;
+      ctx.shadowSystem = null;
+      ctx.lights = ctx.lights.map((light) => (light === sun ? cascades.sun : light));
+      return cascades;
     },
     dispose() {
       // v2.1 lifted groups are per-instance groups with instance-owned GPU buffers; free
@@ -381,7 +388,9 @@ export async function createWorld(
       if (!QUALITY_SETTINGS[nextQuality]) return;
       ctx.quality = nextQuality;
       const settings = QUALITY_SETTINGS[nextQuality];
-      if (ctx.sun) {
+      if (ctx.shadowSystem) {
+        ctx.shadowSystem.setMapSize(settings.shadowMap);
+      } else if (ctx.sun) {
         if (ctx.sun.shadow.map) {
           ctx.sun.shadow.map.dispose();
           ctx.sun.shadow.map = null;

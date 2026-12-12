@@ -33,6 +33,10 @@ import * as lampPost from './lamp-post.js';
 import * as flagpole from './flagpole.js';
 import * as aLongShade from './a-long-shade.js';
 import * as rpgLauncher from './rpg-launcher.js';
+import * as perimeterWall from './perimeter-wall.js';
+import * as cornerTower from './corner-tower.js';
+import * as watchtower from './watchtower.js';
+import * as midWall from './mid-wall.js';
 // Tropical island map assets (src/models/world/island/, see ISLAND_ASSETS.md).
 import { ISLAND_MODELS } from './island/index.js';
 
@@ -55,15 +59,15 @@ export const WORLD_MODELS = [
   { module: pipeline },
   { module: stall },
   { module: monument },
-  { module: bazaarShop },
-  { module: warehouse },
+  { module: bazaarShop, stage: { rotY: Math.PI / 2 } },
+  { module: warehouse, stage: { rotY: -Math.PI / 2 } },
   { module: lowWall },
   { module: pillar },
   { module: shadeSail },
   { module: siteArch },
   { module: portalArch },
   { module: tunnelArch },
-  { module: midGate },
+  { module: midGate, stage: { rotY: Math.PI } },
   { module: banner, stage: { support: 'banner' } },
   { module: flag },
   { module: awning },
@@ -73,4 +77,9 @@ export const WORLD_MODELS = [
   { module: rpgLauncher, stage: { lift: true } },
   // Appended last so the outpost-07 catalog indices stay stable.
   ...ISLAND_MODELS,
+  // Modular desert fortress & perimeter architecture (appended after island models).
+  { module: perimeterWall },
+  { module: cornerTower },
+  { module: watchtower },
+  { module: midWall },
 ];

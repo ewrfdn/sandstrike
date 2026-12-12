@@ -157,20 +157,20 @@ export function hudMarkup(ui) {
               <span class="wslot-name">VXR-7</span>
               <span class="wslot-ammo"><b>30</b><i>/</i><span>300</span></span>
             </button>
-            <button class="wslot is-empty" type="button" tabindex="-1" data-slot="1">
+            <button class="wslot" type="button" tabindex="-1" data-slot="1" data-slot-type="rpg">
               <span class="wslot-key">2</span>
-              <span class="wslot-name">EMPTY</span>
-              <span class="wslot-ammo"><b>—</b></span>
+              <span class="wslot-name">RPG-7</span>
+              <span class="wslot-ammo"><b>1</b><i>·</i><span>1×</span></span>
             </button>
-            <button class="wslot is-empty" type="button" tabindex="-1" data-slot="2">
+            <button class="wslot" type="button" tabindex="-1" data-slot="2" data-slot-type="gatling">
               <span class="wslot-key">3</span>
-              <span class="wslot-name">EMPTY</span>
-              <span class="wslot-ammo"><b>—</b></span>
+              <span class="wslot-name">M-77</span>
+              <span class="wslot-ammo"><b>300</b><i>/</i><span>900</span></span>
             </button>
-            <button class="wslot is-empty" type="button" tabindex="-1" data-slot="3">
+            <button class="wslot" type="button" tabindex="-1" data-slot="3" data-slot-type="shotgun">
               <span class="wslot-key">4</span>
-              <span class="wslot-name">EMPTY</span>
-              <span class="wslot-ammo"><b>—</b></span>
+              <span class="wslot-name">SG-12</span>
+              <span class="wslot-ammo"><b>6</b><i>/</i><span>48</span></span>
             </button>
           </div>
           <div class="ammo-panel">
@@ -284,6 +284,7 @@ export class HudPanel {
       radarCanvas: q(shell, '.radar-canvas'),
       weaponName: q(shell, '[data-weapon-name]'),
       mag: q(shell, '[data-mag]'),
+      ammoDiv: q(shell, '.ammo-div'),
       reserve: q(shell, '[data-reserve]'),
       magTicks: q(shell, '[data-mag-ticks]'),
       ammoLoot: q(shell, '[data-ammo-loot]'),
@@ -492,6 +493,8 @@ export class HudPanel {
     if (typeof detail.weaponMode === 'string' && detail.weaponMode) stats.weaponMode = detail.weaponMode;
     if (typeof detail.weaponType === 'string' && detail.weaponType) stats.weaponType = detail.weaponType;
     if (typeof detail.weaponShort === 'string' && detail.weaponShort) stats.weaponShort = detail.weaponShort;
+    if (typeof detail.disposable === 'boolean') stats.disposable = detail.disposable;
+    else if (typeof detail.weaponMode === 'string' && detail.weaponMode !== 'rocket') stats.disposable = false;
     if (detail.slotIndex !== undefined) stats.slotIndex = clamp(Math.round(num(detail.slotIndex, stats.slotIndex || 0)), 0, 3);
     if (typeof detail.difficultyId === 'string' && isDifficultyId(detail.difficultyId)
       && (!ui.data.difficulty || ui.data.difficulty.id !== detail.difficultyId)) {
@@ -661,11 +664,13 @@ export class HudPanel {
       short: typeof slot.short === 'string' && slot.short ? slot.short : (typeof slot.name === 'string' ? slot.name : ''),
       owned: !!slot.owned,
       active: !!slot.active,
+      disposable: !!slot.disposable,
+      expended: !!slot.expended,
       mag: Math.max(0, num(slot.mag, 0)),
       magSize: Math.max(1, num(slot.magSize, 1)),
       reserve: Math.max(0, num(slot.reserve, 0)),
     }));
-    while (slots.length < 4) slots.push({ type: '', name: '', short: '', owned: false, active: false, mag: 0, magSize: 1, reserve: 0 });
+    while (slots.length < 4) slots.push({ type: '', name: '', short: '', owned: false, active: false, disposable: false, expended: false, mag: 0, magSize: 1, reserve: 0 });
     const activeIndex = clamp(
       Math.round(num(detail.activeIndex, slots.findIndex((slot) => slot.active))),
       0, 3
@@ -926,18 +931,30 @@ export class HudPanel {
   renderAmmo() {
     const ui = this.ui;
     const stats = ui.data.stats;
+    const disposable = !!stats.disposable;
     if (this.refs.mag) this.refs.mag.textContent = String(Math.round(stats.mag));
-    if (this.refs.reserve) this.refs.reserve.textContent = String(Math.round(stats.reserve));
+    if (this.refs.ammoDiv) this.refs.ammoDiv.textContent = disposable ? '·' : '/';
+    if (this.refs.reserve) {
+      this.refs.reserve.textContent = disposable
+        ? (stats.mag > 0 ? '一次性' : '已发射')
+        : String(Math.round(stats.reserve));
+    }
     if (this.refs.weaponName) this.refs.weaponName.textContent = stats.weaponName;
     if (this.refs.ammoMode) {
-      const label = weaponModeLabel(stats.weaponMode);
+      const label = disposable ? 'SINGLE-USE' : weaponModeLabel(stats.weaponMode);
       if (this.refs.ammoMode.textContent !== label) this.refs.ammoMode.textContent = label;
       this.refs.ammoMode.dataset.mode = String(stats.weaponMode || 'auto');
     }
-    if (this.refs.magTicks && this._ammoTickCount !== stats.magSize) this._buildAmmoTicks(stats.magSize);
+    const tickCount = clamp(Math.round(stats.magSize || 1), 1, 36);
+    if (this.refs.magTicks && this._ammoTickCount !== tickCount) this._buildAmmoTicks(tickCount);
     if (this.refs.magTicks) {
       const ticks = this.refs.magTicks.children;
-      for (let i = 0; i < ticks.length; i++) ticks[i].classList.toggle('on', i < stats.mag);
+      const lit = stats.mag <= 0
+        ? 0
+        : (tickCount === stats.magSize
+          ? stats.mag
+          : Math.max(1, Math.ceil((stats.mag / Math.max(1, stats.magSize)) * ticks.length)));
+      for (let i = 0; i < ticks.length; i++) ticks[i].classList.toggle('on', i < lit);
     }
     const low = stats.mag <= stats.magSize * 0.25;
     const empty = stats.mag <= 0;
@@ -989,11 +1006,15 @@ export class HudPanel {
       const node = nodes[i];
       const slot = data ? data.slots[i] : null;
       let owned;
+      let disposable = false;
+      let expended = false;
       let name;
       let mag;
       let reserve;
       if (slot) {
         owned = !!slot.owned && !!slot.type;
+        disposable = !!slot.disposable;
+        expended = !!slot.expended && !owned;
         name = slot.short || slot.name || String(slot.type || '').toUpperCase();
         mag = slot.mag;
         reserve = slot.reserve;
@@ -1006,19 +1027,25 @@ export class HudPanel {
         reserve = owned ? stats.reserve : 0;
       }
       node.classList.toggle('is-empty', !owned);
+      node.classList.toggle('is-expended', expended);
       node.classList.toggle('is-active', owned && i === activeIndex);
       node.setAttribute('aria-disabled', String(!owned));
       node.disabled = false; // visual-only control (slot strip is not clickable in HUD)
       const nameEl = node.querySelector('.wslot-name');
-      if (nameEl) nameEl.textContent = owned ? (name || '—') : 'EMPTY';
+      if (nameEl) nameEl.textContent = owned ? (name || '—') : (expended ? (name || 'USED') : 'EMPTY');
       const ammoEl = node.querySelector('.wslot-ammo b');
-      if (ammoEl) ammoEl.textContent = owned ? String(Math.round(num(mag, 0))) : '—';
+      if (ammoEl) ammoEl.textContent = owned ? String(Math.round(num(mag, 0))) : (expended ? 'USED' : '—');
       const reserveEl = node.querySelector('.wslot-ammo span');
-      // The `/` separator lives in `<i>`; the trailing span only carries the
-      // reserve count (empty for unowned slots).
-      if (reserveEl) reserveEl.textContent = owned ? String(Math.round(num(reserve, 0))) : '';
+      if (reserveEl) {
+        if (!owned) reserveEl.textContent = '';
+        else if (disposable) reserveEl.textContent = '1×';
+        else reserveEl.textContent = String(Math.round(num(reserve, 0)));
+      }
       const dividerEl = node.querySelector('.wslot-ammo i');
-      if (dividerEl) dividerEl.style.display = owned ? '' : 'none';
+      if (dividerEl) {
+        dividerEl.textContent = disposable ? '·' : '/';
+        dividerEl.style.display = owned ? '' : 'none';
+      }
     }
   }
 
@@ -1202,7 +1229,9 @@ export class HudPanel {
     ico.textContent = headshot ? '◈' : '✕';
     const weapon = document.createElement('span');
     weapon.className = 'feed-weapon';
-    weapon.textContent = 'VXR-7';
+    const weaponNames = { vxr7: 'VXR-7', rpg: 'RPG-7', rocket: 'RPG-7', explosive: 'RPG-7', gatling: 'M-77', shotgun: 'SG-12' };
+    const rawWeapon = typeof detail.weapon === 'string' ? detail.weapon.toLowerCase() : '';
+    weapon.textContent = weaponNames[rawWeapon] || this.ui.data.stats.weaponShort || 'VXR-7';
     const arrow = document.createElement('span');
     arrow.className = 'feed-arrow';
     arrow.textContent = '▸';

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Static checks: syntax, JSON import attributes, vendored imports, external asset
+ * Static checks: syntax, JSON import attributes, three imports (npm package),
+ * external asset
  * references, required deliverable modules, config contracts (difficulty / waves /
  * stages / weapons), a pure-Node save.js smoke test with an in-memory localStorage
  * stub, and full map/level-data validation (the latter lives in
@@ -31,6 +32,7 @@ async function walk(dir) {
 }
 await walk('src');
 await walk('scripts');
+await walk('tools');
 // Dev tools: the framework-free stage modules and Vite config are plain ESM.
 // The React components (.jsx) are validated by `npm run build:tools`, not by
 // `node --check`, so only .js/.mjs enter this list.
@@ -48,19 +50,22 @@ for (const file of files) {
   }
 }
 
-// Validate bare "three" and "three/addons/*" imports resolve against vendor/.
+// Validate bare "three" and "three/addons/*" imports resolve against the installed
+// npm package (three is a real dependency now; the vendored copy was removed in r187).
+const THREE_MAIN = 'node_modules/three/build/three.module.js';
+const THREE_ADDONS = 'node_modules/three/examples/jsm';
 const importRe = /from\s+['"](three(?:\/addons\/[^'"]+)?)['"]/g;
 for (const file of files.filter((f) => f.startsWith('src') || f.startsWith('dev_tools'))) {
   const code = await readFile(file, 'utf8');
   for (const match of code.matchAll(importRe)) {
     const spec = match[1];
     const target = spec === 'three'
-      ? 'vendor/three/three.module.js'
-      : join('vendor/three/addons', spec.slice('three/addons/'.length));
+      ? THREE_MAIN
+      : join(THREE_ADDONS, spec.slice('three/addons/'.length));
     const info = await stat(target).catch(() => null);
     if (!info) {
       failed++;
-      console.error(`✗ missing vendored import: ${file} -> ${spec}`);
+      console.error(`✗ missing three import: ${file} -> ${spec} (${target})`);
     }
   }
 }
@@ -112,8 +117,8 @@ const REQUIRED_FILES = [
   ['index.html', 500],
   ['styles.css', 500],
   ['src/world/index.js', 500],
-  ['src/world/placements.js', 1000],
-  ['src/world/lifted.js', 1000],
+  ['src/world/shared/placements.js', 1000],
+  ['src/world/shared/lifted.js', 1000],
   ['src/world/data/editable.js', 1000],
   ['src/world/data/index.js', 500],
   ['src/world/data/schema.js', 500],
@@ -308,17 +313,22 @@ try {
 
   // ---- src/config/weapons.js: 4-gun roster + per-mode required stats ---------
   {
-    const { WEAPON_ORDER, WEAPON_STATS, MAX_WEAPON_SLOTS, getWeaponStats } = await import('../src/config/weapons.js');
+    const { WEAPON_ORDER, STARTING_WEAPONS, WEAPON_STATS, MAX_WEAPON_SLOTS, getWeaponStats } = await import('../src/config/weapons.js');
     const statIds = Object.keys(WEAPON_STATS);
     checkContract(
       'weapon config: WEAPON_STATS covers WEAPON_ORDER exactly (4 ids)',
       statIds.length === WEAPON_ORDER.length && WEAPON_ORDER.every((id) => !!WEAPON_STATS[id]),
       `stats=${statIds.join(',')} order=${WEAPON_ORDER.join(',')}`,
     );
+    checkContract(
+      'weapon config: STARTING_WEAPONS equips all 4 weapons at game start',
+      Array.isArray(STARTING_WEAPONS) && eqList(STARTING_WEAPONS, WEAPON_ORDER),
+      `starting=${Array.isArray(STARTING_WEAPONS) ? STARTING_WEAPONS.join(',') : 'missing'}`,
+    );
     checkContract('weapon config: MAX_WEAPON_SLOTS === 4', MAX_WEAPON_SLOTS === 4, String(MAX_WEAPON_SLOTS));
 
     const MODES = ['auto', 'rocket', 'pump', 'spinup'];
-    const POSITIVE = ['damage', 'rpm', 'magSize', 'reserveMax', 'reloadTime', 'adsFov', 'spreadHip', 'spreadAds', 'spreadMax', 'ammoScale'];
+    const POSITIVE = ['damage', 'rpm', 'magSize', 'reloadTime', 'adsFov', 'spreadHip', 'spreadAds', 'spreadMax'];
     const requiredByMode = {
       rocket: ['splashRadius', 'splashDamage', 'projectileSpeed'],
       spinup: ['spinUpTime'],
@@ -334,6 +344,21 @@ try {
       for (const field of POSITIVE) {
         const value = stats[field];
         if (!(typeof value === 'number' && Number.isFinite(value) && value > 0)) problems.push(`${id}.${field}=${value}`);
+      }
+      if (stats.disposable) {
+        if (!(stats.magSize === 1 && stats.reserveStart === 0 && stats.reserveMax === 0)) {
+          problems.push(`${id}:disposable expects magSize=1/reserve=0`);
+        }
+        if (!(typeof stats.ammoScale === 'number' && Number.isFinite(stats.ammoScale) && stats.ammoScale >= 0)) {
+          problems.push(`${id}.ammoScale=${stats.ammoScale}`);
+        }
+      } else {
+        if (!(typeof stats.reserveMax === 'number' && Number.isFinite(stats.reserveMax) && stats.reserveMax > 0)) {
+          problems.push(`${id}.reserveMax=${stats.reserveMax}`);
+        }
+        if (!(typeof stats.ammoScale === 'number' && Number.isFinite(stats.ammoScale) && stats.ammoScale > 0)) {
+          problems.push(`${id}.ammoScale=${stats.ammoScale}`);
+        }
       }
       if (!(typeof stats.reserveStart === 'number' && Number.isFinite(stats.reserveStart) && stats.reserveStart >= 0)) problems.push(`${id}.reserveStart`);
       if (!(typeof stats.headshotMultiplier === 'number' && stats.headshotMultiplier > 0)) problems.push(`${id}.headshotMultiplier`);

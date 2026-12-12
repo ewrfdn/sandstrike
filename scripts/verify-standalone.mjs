@@ -89,6 +89,23 @@ try {
   result.stages.loaded = true;
   ok('加载完成（file:// 下无 module / CORS 报错）');
 
+  // Baked, code-authored assets must be inlined as data: URIs (see tools/bake).
+  const baked = await page.evaluate(() => {
+    const map = window.__BAKED__;
+    if (!map || typeof map !== 'object') return { present: false, keys: 0, nonData: 0 };
+    const keys = Object.keys(map);
+    return {
+      present: true,
+      keys: keys.length,
+      nonData: keys.filter((key) => !/^data:/i.test(String(map[key]))).length,
+    };
+  });
+  result.stages.baked = baked;
+  if (!baked.present) note('单文件版缺少 window.__BAKED__（构建脚本未注入）');
+  else if (baked.nonData > 0) note(`window.__BAKED__ 中有 ${baked.nonData} 个非 data: 资源`);
+  else if (baked.keys === 0) note('window.__BAKED__ 为空：构建前未运行 npm run bake');
+  else ok(`baked 资源已内联为 data:（${baked.keys} 个）`);
+
   await sleep(400);
   // Wait for the menu fade-in instead of assuming a fixed delay: software
   // rasterisation can stall the first frames long enough to miss a hard sleep.

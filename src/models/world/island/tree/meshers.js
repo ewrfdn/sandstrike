@@ -8,9 +8,8 @@
  *    root flare, branching surface roots and liana tubes. Vertex colour carries baked AO / moss tint and
  *    is consumed by `M.barkTrop` (`vertexColors:true`).
  *
- *  - {@link LeafAccum}: alpha cards, **two triangles each** (GT `leafCardGeo`-style flat
- *    card; the bend/droop geometry of the old `leafQuad` costs 4-6x the triangles and
- *    the shader sells the volume instead). `M.vegLeaf` reads the vertex colour as
+ *  - {@link LeafAccum}: alpha cards with an optional centre seam for curved sprays.
+ *    `M.vegLeaf` reads the vertex colour as
  *    `r = canopy AO, g = wind flex, b = hue jitter` (see gt-techniques §3.3).
  *
  * Both outputs are ordinary BufferGeometries with `position/normal/uv/color`, so they
@@ -329,7 +328,7 @@ export class BarkAccum {
 // ---------------------------------------------------------------------------
 
 /**
- * Alpha-card accumulator. Every card is exactly two triangles (6 vertices).
+ * Alpha-card accumulator. A curved card splits into two strips along its length.
  *
  * Colour contract (read by M.vegLeaf's shader patch):
  *   r = canopy AO (0.25..1), g = wind flex (0..1), b = hue jitter (0..1).
@@ -340,6 +339,7 @@ export class LeafAccum {
     this.nor = [];
     this.uv = [];
     this.col = [];
+    this.thick = [];
     this.cards = 0;
   }
 
@@ -356,14 +356,16 @@ export class LeafAccum {
    * @param {number} ao canopy ambient occlusion 0.25..1
    * @param {number} flex wind flex 0..1
    * @param {number} hue colour jitter 0..1
-   * @param {{aoTop?:number, aoBottom?:number, bow?:number}} [opts]
+   * @param {{aoTop?:number, aoBottom?:number, sag?:number, thickness?:number}} [opts]
+   *   `sag` offsets the middle of the card along Z, in metres.
    */
   card(base, X, Y, Z, w, h, rect, ao, flex, hue, opts = {}) {
     const hx = w * 0.5;
     const hy = h * 0.5;
     const aoTop = ao * (opts.aoTop ?? 1.055);
     const aoBottom = ao * (opts.aoBottom ?? 0.955);
-    const bow = opts.bow || 0;
+    const sag = opts.sag ?? 0;
+    const thickness = opts.thickness ?? 0.75;
     const { u0, u1, v0, v1 } = rect;
     const px = base.x;
     const py = base.y;
@@ -372,25 +374,32 @@ export class LeafAccum {
     const Yx = Y.x, Yy = Y.y, Yz = Y.z;
     const Zx = Z.x, Zy = Z.y, Zz = Z.z;
 
-    // The card is two triangles: 0 = base/bottom, 1 = tip/bottom, 2 = tip/top,
-    // 3 = base/top; triangle list 0-1-2 / 0-2-3. Positions are written once per
-    // triangle corner (no index buffer — merge/instancing path stays trivial).
-    const csx = [-hx, hx, hx, -hx];
-    const csy = [-hy, -hy, hy, hy];
-    for (let k = 0; k < 6; k++) {
-      const src = [0, 1, 2, 0, 2, 3][k];
-      const sx = csx[src];
-      const sy = csy[src];
-      // a shallow bow across the card width (cheap fake curl; 0 extra triangles)
-      const bz = bow * (1 - (sy / (hy || 1)) ** 2) * (sx / (hx || 1));
+    const vertex = (u, v) => {
+      const along = 2 * u - 1;
+      const sx = hx * along;
+      const sy = hy * (2 * v - 1);
+      const bz = sag * (1 - along * along);
       this.pos.push(
         px + Xx * sx + Yx * sy + Zx * bz,
         py + Xy * sx + Yy * sy + Zy * bz,
         pz + Xz * sx + Yz * sy + Zz * bz
       );
-      this.nor.push(Zx, Zy, Zz);
-      this.uv.push(u0 + (u1 - u0) * (sx / w + 0.5), v0 + (v1 - v0) * (sy / h + 0.5));
-      this.col.push(sy > 0 ? aoTop : aoBottom, flex, hue);
+      const slope = 2 * sag * along / hx;
+      const invLength = 1 / Math.hypot(1, slope);
+      this.nor.push((Zx + Xx * slope) * invLength, (Zy + Xy * slope) * invLength, (Zz + Xz * slope) * invLength);
+      this.uv.push(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
+      this.col.push(v ? aoTop : aoBottom, flex, hue);
+      this.thick.push(thickness);
+    };
+    const strips = sag ? 2 : 1;
+    for (let i = 0; i < strips; i++) {
+      const left = i / strips, right = (i + 1) / strips;
+      vertex(left, 0);
+      vertex(right, 0);
+      vertex(right, 1);
+      vertex(left, 0);
+      vertex(right, 1);
+      vertex(left, 1);
     }
     this.cards++;
   }
@@ -401,6 +410,7 @@ export class LeafAccum {
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    geo.setAttribute('aThickness', new THREE.Float32BufferAttribute(this.thick, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
     geo.name = name;

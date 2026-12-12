@@ -1,23 +1,31 @@
 {
   "sky": {
     "sunDirection": [-0.893, 0.305, 0.333],
-    "zenith": [0.1, 0.235, 0.52],
-    "horizon": [1.34, 0.78, 0.36],
+    "zenith": [0.13, 0.21, 0.42],
+    "midSky": [0.36, 0.42, 0.56],
+    "horizon": [0.68, 0.58, 0.49],
+    "horizonWarm": [1.28, 0.9, 0.58],
+    "hazeGlow": 1,
+    "sunHaloStrength": 0.9,
     "dust": [0.52, 0.29, 0.14],
-    "sunColor": [2.6, 1.7, 0.9],
-    "cloudColor": [1.5, 1.16, 0.88],
-    "groundColor": [0.26, 0.17, 0.1],
+    "sunColor": [2.6, 1.85, 1.1],
+    "cloudColor": [1.34, 1.26, 1.16],
+    "cloudShadow": [0.54, 0.55, 0.62],
+    "cloudOpacity": 0.9,
+    "cloudCover": 0.18,
+    "cirrus": 1.0,
+    "groundColor": [0.32, 0.24, 0.17],
     "domeRadius": 340
   },
   "fog": {
-    "color": "#d7a06c",
-    "density": 0.0104
+    "color": "#c9ae90",
+    "density": 0.0062
   },
-  "background": "#d8a877",
+  "background": "#c9ae90",
   "lights": {
     "sun": {
-      "color": "#ffd2a0",
-      "intensity": 3.55,
+      "color": "#ffcc92",
+      "intensity": 5.0,
       "distance": 130,
       "target": [0, 0, -2],
       "shadow": {
@@ -26,33 +34,33 @@
         "far": 290,
         "bias": -0.00045,
         "normalBias": 0.055,
-        "radius": 2.2
+        "radius": 1.6
       }
     },
     "hemisphere": {
-      "skyColor": "#8fb2d8",
-      "groundColor": "#cf9a60",
-      "intensity": 0.82
+      "skyColor": "#aebdd4",
+      "groundColor": "#dba978",
+      "intensity": 0.72
     },
     "ambient": {
-      "color": "#5b4130",
-      "intensity": 0.17
+      "color": "#64564d",
+      "intensity": 0.13
     },
     "bounce": {
-      "color": "#ffb27a",
-      "intensity": 0.58,
+      "color": "#ffbf88",
+      "intensity": 0.54,
       "position": [75, 18, -55],
       "target": [0, 0, 0]
     },
     "sunPulse": {
-      "amplitude": 0.08,
+      "amplitude": 0.05,
       "speed": 0.05
     }
   },
   "environmentMap": {
-    "intensity": 0.55,
-    "groundColor": [0.24, 0.16, 0.095],
-    "cardColor": [1.4, 0.9, 0.55],
+    "intensity": 0.48,
+    "groundColor": [0.32, 0.24, 0.17],
+    "cardColor": [1.4, 1.0, 0.66],
     "cardDistance": 55,
     "groundRadius": 120,
     "sphereRadius": 80,

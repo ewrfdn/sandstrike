@@ -21,22 +21,24 @@ export function makePaving(aniso, reg) {
   const ctx = ctxOf(albedo);
   const rng = makeRNG(5150);
 
-  fillCanvas(ctx, S, S, '#6b5c49');
+  // Dusty sand grout + narrow weathered sandstone palette so the plaza blends
+  // naturally into the surrounding desert sand instead of reading as bright tiles.
+  fillCanvas(ctx, S, S, '#83735e');
 
   const cells = 5;
   const cw = S / cells;
   for (let r = 0; r < cells; r++) {
     for (let c = 0; c < cells; c++) {
-      if (rng() < 0.14) {
+      if (rng() < 0.06) {
         // missing stone → packed sand and rubble
-        ctx.fillStyle = `rgb(${168 + rng() * 24},${136 + rng() * 20},${96 + rng() * 18})`;
+        ctx.fillStyle = `rgb(${182 + rng() * 14},${156 + rng() * 12},${122 + rng() * 10})`;
         ctx.fillRect(c * cw + 2, r * cw + 2, cw - 4, cw - 4);
         continue;
       }
       const x = c * cw;
       const y = r * cw;
       const m = 5 + rng() * 7;
-      const col = ['#9a8b73', '#ab9a80', '#82755f', '#b3a287', '#8f8069', '#bcab8d', '#776b57'][Math.floor(rng() * 7)];
+      const col = ['#9b8e7a', '#a39681', '#918471', '#a89b85', '#968874', '#ac9f89', '#8d806d'][Math.floor(rng() * 7)];
       ctx.save();
       ctx.beginPath();
       const j = 10 + rng() * 22;

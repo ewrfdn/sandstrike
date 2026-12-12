@@ -1,4 +1,13 @@
 {
   "version": 1,
-  "placements": []
+  "placements": [
+    {
+      "model": "drying-rack",
+      "x": -31.73,
+      "y": -0.6,
+      "z": -45.401,
+      "ry": 0,
+      "s": 1
+    }
+  ]
 }

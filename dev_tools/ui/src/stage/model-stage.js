@@ -42,6 +42,8 @@ import {
 import { MODEL_CATALOG } from '../../../../src/models/index.js';
 import { createRobotPreview } from '../../../../src/models/robots/index.js';
 import { createWeaponPreview } from '../../../../src/models/weapons/preview.js';
+import { createPlayerPreview } from '../../../../src/models/player/index.js';
+import { createViewModelEnvironment } from '../../../../src/world/shared/viewmodel-env.js';
 
 const VALID_QUALITY = ['medium', 'high', 'ultra'];
 
@@ -165,7 +167,7 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.18;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0a0d11);
@@ -181,12 +183,43 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
   let tex = null;
   let materials = null;
   let envTarget = null;
+  let weaponEnv = null;
   let stageKey = null;
   let stageRim = null;
   let stageFill = null;
+  let stageBounce = null;
   let sceneBuilt = false;
   let disposed = false;
   let resizeHandler = null;
+  let animFrameId = 0;
+  let lastAnimTs = 0;
+
+  function stopAnimLoop() {
+    if (animFrameId) {
+      window.cancelAnimationFrame(animFrameId);
+      animFrameId = 0;
+    }
+    lastAnimTs = 0;
+  }
+
+  function syncAnimLoop() {
+    const wantsAnim = !disposed && !!current?.preview?.animated && typeof current.preview.tick === 'function';
+    if (!wantsAnim) {
+      stopAnimLoop();
+      return;
+    }
+    if (animFrameId) return;
+    lastAnimTs = performance.now();
+    const step = (ts) => {
+      animFrameId = 0;
+      if (disposed || !current?.preview?.animated || typeof current.preview.tick !== 'function') return;
+      const dt = Math.max(0, Math.min(0.1, (ts - lastAnimTs) / 1000));
+      lastAnimTs = ts;
+      if (current.preview.tick(dt)) render();
+      animFrameId = window.requestAnimationFrame(step);
+    };
+    animFrameId = window.requestAnimationFrame(step);
+  }
 
   const PLATFORM_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2c31, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.35 });
   const PLATFORM_RING_MAT = new THREE.MeshStandardMaterial({ color: 0x846f52, roughness: 0.8, metalness: 0.08, envMapIntensity: 0.4 });
@@ -404,7 +437,7 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     return computeBox(group, hidden);
   }
 
-  function disposeGroup(group) {
+  function disposeGroup(group, ownedMaterials) {
     if (!group) return;
     const geometries = new Set();
     group.traverse((obj) => {
@@ -413,6 +446,7 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     for (const geo of geometries) {
       try { geo.dispose(); } catch (_) { /* shared geometry from a preview pool */ }
     }
+    for (const material of ownedMaterials) material.dispose();
     if (group.parent) group.parent.remove(group);
   }
 
@@ -699,9 +733,11 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
         applyPoseTo(entry, current, pose);
         current.group.updateMatrixWorld(true);
       }
-      // Robots keep the legacy framing (pose never moves the platform / box);
+      // Robots & full-body players keep their planted-foot framing;
       // weapons / held props re-frame per cell from the posed silhouette.
-      if (pose && entry.kind !== 'robot') current.box = computeBox(current.group, hiddenPoseGroups(current));
+      if (pose && entry.kind !== 'robot' && entry.kind !== 'player') {
+        current.box = computeBox(current.group, hiddenPoseGroups(current));
+      }
       setView(item.view || 'three-quarter', { distScale: item.distScale || 1 });
       const x = (i % 2) * cw;
       const y = i < 2 ? ch : 0; // WebGL viewport origin is bottom-left
@@ -733,11 +769,12 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     if (!sceneBuilt) throw new Error('[stage] scene not ready');
 
     // remove previous
+    stopAnimLoop();
     if (current) {
       if (current.preview) {
         try { current.preview.dispose(); } catch (_) { /* best effort */ }
       }
-      disposeGroup(current.group);
+      disposeGroup(current.group, current.ownedMaterials);
       current = null;
     }
 
@@ -748,11 +785,25 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     let group = null;
     let preview = null;
     let poseGroups = null;
+    let ownedMaterials = [];
+
+    if ((entry.kind === 'weapon' || entry.kind === 'player') && weaponEnv) {
+      scene.environment = weaponEnv.texture;
+      scene.environmentIntensity = weaponEnv.intensity;
+      if (stageFill) stageFill.intensity = 0.9;
+      if (stageBounce) stageBounce.intensity = 0.16;
+    } else if (envTarget) {
+      scene.environment = envTarget.texture;
+      scene.environmentIntensity = 0.85;
+      if (stageFill) stageFill.intensity = 1.1;
+      if (stageBounce) stageBounce.intensity = 0.22;
+    }
 
     if (entry.kind === 'world') {
       const data = cloneData();
       const made = makeCtx(data);
       group = made.group;
+      ownedMaterials = made.ctx.materialsCustom;
       const built = entry.build(made.ctx);
       // Held props (RPG launcher) hand back pose-only visibility groups: their
       // gloved hands / sleeve stubs are split out of the static batcher so the
@@ -766,6 +817,10 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
       preview = createRobotPreview(entry.type);
       preview.setHitboxesVisible(false);
       group.add(preview.rig.root);
+    } else if (entry.kind === 'player') {
+      group = new THREE.Group();
+      preview = createPlayerPreview({ weaponId: opts.weaponId || 'vxr7' });
+      group.add(preview.root);
     } else if (entry.kind === 'weapon') {
       // Dev-only weapon preview (bare weapon + hands split into weaponRoot /
       // handsRoot); no gameplay WeaponSystem is involved (weapon-split §3.4).
@@ -793,10 +848,11 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     stats.platformRadius = +platformRadius.toFixed(2);
     stats.view = null;
 
-    current = { entry, group, preview, poseGroups, box: grounded, stats, pose };
+    current = { entry, group, preview, poseGroups, ownedMaterials, box: grounded, stats, pose };
 
     setView(opts.view || 'three-quarter', { distScale: opts.distScale || 1 });
     render();
+    syncAnimLoop();
     return stats;
   }
 
@@ -811,9 +867,8 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     current.group.updateMatrixWorld(true);
     const hidden = hiddenPoseGroups(current);
 
-    if (entry.kind === 'robot') {
-      // Robots keep the legacy behaviour: pose only, no re-centring / platform
-      // rebuild (their feet stay planted where the rig authored them).
+    if (entry.kind === 'robot' || entry.kind === 'player') {
+      // Characters keep planted-foot framing across poses.
       current.pose = pose;
       current.stats = collectStats(entry, current.group, computeBox(current.group), pose);
     } else {
@@ -833,6 +888,7 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     if (orbit.custom) setCustomView({ az: orbit.az, el: orbit.el, distScale: orbit.distScale });
     else setView(current.view?.name || orbit.lastPreset || 'three-quarter');
     render();
+    syncAnimLoop();
     return current.stats;
   }
 
@@ -858,6 +914,11 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     const lightCtx = { scene, renderer, quality: QUALITY, sun: null, hemi: null, lights: [] };
     buildLights(lightCtx);
     envTarget = buildEnvironment(lightCtx);
+    try {
+      weaponEnv = createViewModelEnvironment(renderer, { intensity: 0.96 });
+    } catch (_) {
+      weaponEnv = null;
+    }
     // neutral studio backdrop instead of the desert sky
     scene.background = new THREE.Color(0x0a0d11);
     scene.fog = null;
@@ -871,8 +932,8 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
       scene.add(light);
       scene.add(light.target);
     }
-    const bounce = new THREE.AmbientLight(0xffd9b0, 0.22);
-    scene.add(bounce);
+    stageBounce = new THREE.AmbientLight(0xffd9b0, 0.22);
+    scene.add(stageBounce);
 
     sceneBuilt = true;
     report(1, 'READY');
@@ -943,16 +1004,18 @@ export async function createModelStage({ canvas, quality = 'high', onProgress, o
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopAnimLoop();
       if (resizeHandler) window.removeEventListener('resize', resizeHandler);
       resizeHandler = null;
       if (current) {
         if (current.preview) {
           try { current.preview.dispose(); } catch (_) { /* best effort */ }
         }
-        disposeGroup(current.group);
+        disposeGroup(current.group, current.ownedMaterials);
         current = null;
       }
       if (envTarget) envTarget.dispose();
+      if (weaponEnv) weaponEnv.dispose();
       try { tex?.dispose?.(); } catch (_) { /* best effort */ }
       renderer.dispose();
       if (window.__stage === api) window.__stage = null;

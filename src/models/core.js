@@ -7,7 +7,7 @@
  */
 import * as THREE from 'three';
 import { lerp, smoothstep, makeRNG, canvasTexture } from '../utils.js';
-import { getFoliageDepthMaterial } from '../world/foliage-fx.js';
+import { getFoliageDepthMaterial } from '../world/maps/island/foliage-fx.js';
 
 const TAU = Math.PI * 2;
 const DEG = Math.PI / 180;
@@ -98,42 +98,48 @@ function planeGeometry(w, h, { u0 = 0, v0 = 0, u1 = 1, v1 = 1, worldScale = 0 } 
   return g;
 }
 
-/** Extruded arch: rectangular outer silhouette with an arched opening.
- *
- * The silhouette bottom is buried 0.6 m below the floor and the opening is cut down
- * to -0.5 m, so the two paths never share an edge at y≈0. Previously both bottoms sat
- * at y=0, which extruded a 4 cm stone threshold strip across every archway opening.
+/**
+ * Extruded arch: single CCW contour (no inner hole) so the archway opening stays
+ * completely clear down to y = 0 with zero ground-bury protrusion below y = 0 and
+ * world-metre UVs scaled by `tile`.
  */
-function archGeometry(span, height, depth, pierW = 0.4, crown = 0.35, segments = 18) {
+function archGeometry(span, height, depth, pierW = 0.4, crown = 0.35, segments = 20, tile = 2.0) {
   const radius = Math.max(0.2, span / 2 - pierW);
   const springY = Math.max(0.6, height - radius);
-  const GROUND_BURY = 0.6;
-  const outline = new THREE.Shape();
   const totalH = height + crown;
-  outline.moveTo(-span / 2, -GROUND_BURY);
-  outline.lineTo(span / 2, -GROUND_BURY);
-  outline.lineTo(span / 2, totalH);
-  outline.lineTo(-span / 2, totalH);
+  const b = Math.max(0.008, Math.min(0.028, pierW * 0.22, depth * 0.14, crown * 0.2));
+  const outerX = Math.max(0.04, span / 2 - b);
+  const innerR = Math.min(outerX - 0.02, radius + b);
+  const arcSpringY = Math.max(b + 0.04, springY);
+
+  const outline = new THREE.Shape();
+  outline.moveTo(-outerX, b);
+  outline.lineTo(-innerR, b);
+  outline.lineTo(-innerR, arcSpringY);
+  outline.absarc(0, arcSpringY, innerR, Math.PI, 0, true);
+  outline.lineTo(innerR, b);
+  outline.lineTo(outerX, b);
+  outline.lineTo(outerX, totalH - b);
+  outline.lineTo(-outerX, totalH - b);
   outline.closePath();
 
-  const hole = new THREE.Path();
-  hole.moveTo(-radius, -GROUND_BURY + 0.1);
-  hole.lineTo(-radius, springY);
-  hole.absarc(0, springY, radius, Math.PI, 0, true);
-  hole.lineTo(radius, -GROUND_BURY + 0.1);
-  hole.closePath();
-  outline.holes.push(hole);
-
+  const extrudeD = Math.max(0.04, depth - 2 * b);
   const g = new THREE.ExtrudeGeometry(outline, {
-    depth,
+    depth: extrudeD,
     bevelEnabled: true,
-    bevelThickness: 0.04,
-    bevelSize: 0.04,
+    bevelThickness: b,
+    bevelSize: b,
     bevelSegments: 1,
     curveSegments: segments,
     steps: 1,
   });
-  g.translate(0, 0, -depth / 2);
+  g.translate(0, 0, -extrudeD / 2);
+  const uv = g.attributes.uv;
+  if (uv && tile > 0) {
+    const inv = 1 / tile;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * inv, uv.getY(i) * inv);
+    uv.needsUpdate = true;
+  }
   return g;
 }
 
@@ -236,6 +242,7 @@ function stdMaterial(set, opts = {}) {
     color: opts.color ?? 0xffffff,
     map: raw ? set : set.map ?? null,
     normalMap: raw ? null : set.normalMap ?? null,
+    aoMap: metalPacked ? set.ormMap : null,
     roughnessMap: opts.roughnessMap ?? (raw ? null : set.roughnessMap ?? set.ormMap ?? null),
     metalnessMap: metalPacked ? set.ormMap : null,
     roughness: metalPacked ? 1 : opts.roughness ?? 1,
@@ -386,8 +393,8 @@ function faceRotation(nx, nz) {
   return Math.atan2(nx, nz);
 }
 
-/** Window inset into a wall face. (cx,cy,cz) is the anchor on the wall face. */
-function addWindow(ctx, { x, y, z, nx, nz, w = 0.95, h = 1.25, shutters = true, sill = true }) {
+/** Window inset into a wall face. (x,y,z) is the anchor on the wall face. */
+function addWindow(ctx, { x, y, z, nx, nz, w = 0.95, h = 1.25, shutters = true, sill = true, bars = false }) {
   const ry = faceRotation(nx, nz);
   const base = matrixFor(x, y, z, 0, ry, 0);
   const part = (lx, ly, lz, bw, bh, bd, key, tile = 1.6) => {
@@ -397,39 +404,58 @@ function addWindow(ctx, { x, y, z, nx, nz, w = 0.95, h = 1.25, shutters = true, 
     ctx.batcher.add(key, g, m);
     g.dispose();
   };
-  part(0, 0, -0.09, w, h, 0.22, 'dark', 1);
-  part(0, 0, 0.015, w - 0.1, h - 0.1, 0.02, 'glass', 1);
-  // frame
-  part(0, h / 2 + 0.07, 0.06, w + 0.28, 0.14, 0.2, 'woodDark');
-  part(0, -h / 2 - 0.07, 0.06, w + 0.28, 0.14, 0.2, 'woodDark');
-  part(-(w / 2 + 0.07), 0, 0.06, 0.14, h + 0.28, 0.2, 'woodDark');
-  part(w / 2 + 0.07, 0, 0.06, 0.14, h + 0.28, 0.2, 'woodDark');
-  part(0, 0, 0.05, 0.07, h, 0.06, 'woodDark');
-  if (sill) part(0, -h / 2 - 0.18, 0.17, w + 0.42, 0.12, 0.4, 'stone', 2.0);
-  // lintel
-  part(0, h / 2 + 0.2, 0.14, w + 0.5, 0.16, 0.28, 'stone', 2.0);
+  // Dark interior recess + glass pane seated cleanly flush into the wall face
+  part(0, 0, -0.04, w, h, 0.12, 'dark', 1);
+  part(0, 0, 0.025, w - 0.08, h - 0.08, 0.018, 'glass', 1);
+  // Deep timber casement frame + vertical & horizontal mullions
+  const ft = 0.095;
+  const fd = 0.14;
+  part(0, h / 2 + ft / 2 - 0.01, 0.045, w + ft * 2, ft, fd, 'woodDark', 1.4);
+  part(0, -(h / 2 + ft / 2 - 0.01), 0.045, w + ft * 2, ft, fd, 'woodDark', 1.4);
+  part(-(w / 2 + ft / 2 - 0.01), 0, 0.045, ft, h + ft * 2, fd, 'woodDark', 1.4);
+  part(w / 2 + ft / 2 - 0.01, 0, 0.045, ft, h + ft * 2, fd, 'woodDark', 1.4);
+  part(0, 0, 0.055, 0.055, h - 0.02, 0.05, 'woodDark', 1.2);
+  part(0, h * 0.12, 0.055, w - 0.02, 0.05, 0.05, 'woodDark', 1.2);
+  if (bars) {
+    const barCount = Math.max(2, Math.round(w / 0.24));
+    for (let i = 1; i < barCount; i++) {
+      const bx = -w / 2 + (w * i) / barCount;
+      part(bx, 0, 0.065, 0.022, h - 0.02, 0.022, 'metalDark', 0.8);
+    }
+    part(0, 0, 0.068, w - 0.02, 0.022, 0.024, 'metalDark', 0.8);
+  }
+  // Stone sill + heavy dressed stone lintel flush into masonry
+  if (sill) {
+    part(0, -(h / 2 + ft + 0.045), 0.09, w + 0.34, 0.11, 0.26, 'stone', 1.9);
+    part(0, -(h / 2 + ft + 0.105), 0.06, w + 0.26, 0.05, 0.18, 'stoneDark', 1.8);
+  }
+  part(0, h / 2 + ft + 0.07, 0.075, w + 0.42, 0.16, 0.22, 'stone', 1.9);
   if (shutters) {
-    const sw = w * 0.52;
+    const sw = w * 0.46;
+    const sh = h + 0.02;
     for (const side of [-1, 1]) {
-      const g = boxGeometryWorldUV(sw, h * 0.96, 0.07, 1.4);
-      const m = new THREE.Matrix4().makeTranslation(side * (w / 2 + 0.24), 0, 0.14);
-      m.premultiply(base);
-      ctx.batcher.add('wood', g, m);
-      g.dispose();
-      // shutter slats
-      for (let i = 0; i < 3; i++) {
-        const sg = boxGeometryWorldUV(sw * 0.86, 0.05, 0.02, 0.8);
-        const sm = new THREE.Matrix4().makeTranslation(side * (w / 2 + 0.24), (i - 1) * h * 0.3, 0.19);
-        sm.premultiply(base);
-        ctx.batcher.add('woodDark', sg, sm);
-        sg.dispose();
+      // Hinged tightly next to the outer jamb (zero air gap!)
+      const sx = side * (w / 2 + ft + sw / 2 - 0.01);
+      part(sx, 0, 0.055, sw, sh, 0.055, 'wood', 1.3);
+      // Top & bottom shutter rails
+      part(sx, sh / 2 - 0.05, 0.088, sw - 0.02, 0.07, 0.024, 'woodDark', 1.1);
+      part(sx, -(sh / 2 - 0.05), 0.088, sw - 0.02, 0.07, 0.024, 'woodDark', 1.1);
+      // Louver slats
+      const slats = 4;
+      for (let i = 0; i < slats; i++) {
+        const sy = ((i + 0.5) / slats - 0.5) * (sh - 0.22);
+        part(sx, sy, 0.085, sw * 0.82, 0.045, 0.02, 'woodDark', 0.9);
+      }
+      // Iron hinge straps connecting shutter directly to the window jamb
+      for (const hy of [-sh * 0.32, sh * 0.32]) {
+        part(side * (w / 2 + ft + 0.05), hy, 0.095, 0.18, 0.042, 0.018, 'metalDark', 0.6);
       }
     }
   }
 }
 
-/** Simple doorway with wooden door, stone frame and threshold. */
-function addDoor(ctx, { x, y, z, nx, nz, w = 1.15, h = 2.3, key = 'wood', chip = true }) {
+/** Grounded doorway with planked timber door, iron straps, stone frame and threshold. */
+function addDoor(ctx, { x, y, z, nx, nz, w = 1.15, h = 2.3, key = 'wood' }) {
   const ry = faceRotation(nx, nz);
   const base = matrixFor(x, y, z, 0, ry, 0);
   const part = (lx, ly, lz, bw, bh, bd, bkey, tile = 1.8) => {
@@ -439,16 +465,29 @@ function addDoor(ctx, { x, y, z, nx, nz, w = 1.15, h = 2.3, key = 'wood', chip =
     ctx.batcher.add(bkey, g, m);
     g.dispose();
   };
-  part(0, 0, -0.06, w, h, 0.16, 'dark', 1);
-  part(0, 0, 0.02, w - 0.1, h - 0.08, 0.09, key);
-  // planks detail + iron bands
-  for (const yy of [-h * 0.28, h * 0.28]) part(0, yy, 0.09, w - 0.14, 0.09, 0.04, 'rust', 1.2);
-  part(-(w / 2 + 0.1), 0, 0.05, 0.16, h + 0.24, 0.24, 'stone', 1.8);
-  part(w / 2 + 0.1, 0, 0.05, 0.16, h + 0.24, 0.24, 'stone', 1.8);
-  part(0, h / 2 + 0.13, 0.06, w + 0.4, 0.2, 0.26, 'stone', 1.8);
-  part(0, -h / 2 + 0.03, 0.2, w + 0.36, 0.08, 0.42, 'stone', 1.8);
-  // handle
-  part(w * 0.3, 0, 0.12, 0.06, 0.24, 0.06, 'rust', 0.6);
+  part(0, 0, -0.04, w, h, 0.12, 'dark', 1);
+  // Recessed planked door leaf + vertical timber stiles
+  part(0, 0, 0.025, w - 0.08, h - 0.06, 0.075, key, 1.5);
+  for (const s of [-1, 1]) {
+    part(s * (w / 2 - 0.1), 0, 0.066, 0.09, h - 0.08, 0.022, 'woodDark', 1.3);
+  }
+  part(0, 0, 0.066, 0.055, h - 0.08, 0.02, 'woodDark', 1.3);
+  // Proud iron hinge bands & studs
+  for (const yy of [-h * 0.3, h * 0.3]) {
+    part(0, yy, 0.078, w - 0.12, 0.085, 0.028, 'rust', 1.1);
+    part(-(w / 2 - 0.04), yy, 0.082, 0.12, 0.105, 0.036, 'metalDark', 0.8);
+  }
+  // Stone surround jambs, stepped lintel & keystone
+  part(-(w / 2 + 0.095), 0.01, 0.055, 0.19, h + 0.06, 0.22, 'stone', 1.8);
+  part(w / 2 + 0.095, 0.01, 0.055, 0.19, h + 0.06, 0.22, 'stone', 1.8);
+  part(0, h / 2 + 0.13, 0.075, w + 0.44, 0.22, 0.26, 'stone', 1.8);
+  part(0, h / 2 + 0.14, 0.095, 0.22, 0.26, 0.28, 'stoneDark', 1.6);
+  // Grounded stone threshold step (bottom sits at y = 0)
+  const stepH = Math.max(0.08, y - h / 2 + 0.05);
+  part(0, -y + stepH / 2, 0.16, w + 0.38, stepH, 0.36, 'stoneDark', 1.7);
+  // Iron handle + escutcheon plate
+  part(w * 0.31, -0.06, 0.085, 0.08, 0.24, 0.022, 'metalDark', 0.6);
+  part(w * 0.31, -0.06, 0.115, 0.045, 0.18, 0.05, 'rust', 0.6);
 }
 
 // ---------------------------------------------------------------- boundary walls
@@ -458,28 +497,53 @@ const crenelRng = makeRNG(31337);
 function addCrenellationsAlongX(ctx, x0, x1, z, topY, step = 2.4) {
   let i = 0;
   for (let x = x0; x <= x1; x += step) {
-    const h = 0.5 + (i % 3) * 0.08;
-    boxBatch(ctx, 'adobe', x, topY + h / 2, z, step * 0.62, h, 0.7, { tile: 2.0 });
+    const h = 0.56 + (i % 3) * 0.05;
+    boxBatch(ctx, 'adobe', x, topY - 0.02 + h / 2, z, step * 0.6, h + 0.04, 0.64, { tile: 2.0 });
+    boxBatch(ctx, 'stone', x, topY + h + 0.04, z, step * 0.6 + 0.08, 0.10, 0.72, { tile: 1.8 });
     i++;
   }
 }
 function addCrenellationsAlongZ(ctx, z0, z1, x, topY, step = 2.4) {
   let i = 0;
   for (let z = z0; z <= z1; z += step) {
-    const h = 0.5 + (i % 3) * 0.08;
-    boxBatch(ctx, 'adobe', x, topY + h / 2, z, 0.7, h, step * 0.62, { tile: 2.0 });
+    const h = 0.56 + (i % 3) * 0.05;
+    boxBatch(ctx, 'adobe', x, topY - 0.02 + h / 2, z, 0.64, h + 0.04, step * 0.6, { tile: 2.0 });
+    boxBatch(ctx, 'stone', x, topY + h + 0.04, z, 0.72, 0.10, step * 0.6 + 0.08, { tile: 1.8 });
     i++;
   }
 }
 
 function addArchMesh(ctx, a) {
-  const g = archGeometry(a.span, a.height, a.depth, a.pierW ?? 0.3);
+  const tile = a.style === 'adobe' ? 2.5 : 2.0;
+  const crown = a.crown ?? 0.35;
+  const g = archGeometry(a.span, a.height, a.depth, a.pierW ?? 0.3, crown, 20, tile);
   ctx.batcher.add(a.style === 'adobe' ? 'adobe' : 'stone', g, matrixFor(a.x, a.y ?? 0, a.z, 0, a.rot ?? 0));
   g.dispose();
-  // cap stones on the arch crown
-  const topY = (a.y ?? 0) + a.height + 0.36;
+  // Moulded impost blocks, keystone & bevelled cornice cap in arch-local space
+  const pierW = a.pierW ?? 0.3;
+  const radius = Math.max(0.2, a.span / 2 - pierW);
+  const springY = Math.max(0.6, a.height - radius);
+  const base = matrixFor(a.x, a.y ?? 0, a.z, 0, a.rot ?? 0);
+  const emitLocal = (key, lx, ly, lz, w, h, d, t = 1.8) => {
+    const bg = boxGeometryWorldUV(w, h, d, t);
+    const m = new THREE.Matrix4().makeTranslation(lx, ly, lz);
+    m.premultiply(base);
+    ctx.batcher.add(key, bg, m);
+    bg.dispose();
+  };
+  if (pierW >= 0.16) {
+    const off = a.span / 2 - pierW / 2;
+    const impKey = a.style === 'adobe' ? 'stone' : 'stoneDark';
+    for (const s of [-1, 1]) {
+      emitLocal(impKey, s * off, springY, 0, pierW + 0.14, 0.18, a.depth + 0.14, 1.7);
+    }
+  }
   if (a.style !== 'adobe') {
-    boxBatch(ctx, 'stone', a.x, topY + 0.12, a.z, a.span * 0.36, 0.24, a.depth + 0.2, { tile: 1.8, ry: a.rot ?? 0 });
+    emitLocal('stoneDark', 0, a.height + crown * 0.42, 0, 0.34, Math.min(0.42, crown + 0.08), a.depth + 0.12, 1.6);
+    if (!a.noCap) {
+      const topY = a.height + crown;
+      emitLocal('stone', 0, topY + 0.10, 0, a.span + 0.20, 0.20, a.depth + 0.20, 1.9);
+    }
   }
 }
 
@@ -523,10 +587,11 @@ function makeInstanced(ctx, geo, material, items, name, surface, opts = {}) {
     mesh.customDepthMaterial = getFoliageDepthMaterial(material);
   }
   mesh.userData.surface = surface;
+  if (opts.collide === false) mesh.userData.collide = false;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
   ctx.scene.add(mesh);
-  ctx.collideMeshes.push(mesh);
+  if (opts.collide !== false) ctx.collideMeshes.push(mesh);
   ctx.objects.push(mesh);
   ctx.disposables.push(geo);
   return mesh;
@@ -546,20 +611,83 @@ function clothMaterial(ctx, key) {
   }
 }
 
+const _clothShared = { uClothTime: { value: 0 } };
+
+function updateClothShaderTime(time) {
+  _clothShared.uClothTime.value = time;
+}
+
+function patchClothMaterial(material) {
+  if (!material || !material.isMaterial || material.isShaderMaterial || material.userData._clothPatched) return;
+  material.userData._clothPatched = true;
+  const prevCompile = material.onBeforeCompile;
+  const prevKey = material.customProgramCacheKey;
+  material.onBeforeCompile = function onClothBeforeCompile(shader, renderer) {
+    if (typeof prevCompile === 'function') prevCompile.call(this, shader, renderer);
+    shader.uniforms.uClothTime = _clothShared.uClothTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec4 aClothWave;\nuniform float uClothTime;\n'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+        #include <begin_vertex>
+        if (aClothWave.z > 0.0) {
+          float cP1 = uClothTime * aClothWave.w + aClothWave.x;
+          float cP2 = uClothTime * aClothWave.w * 1.63 + aClothWave.y;
+          transformed.z += (sin(cP1) + sin(cP2) * 0.45) * aClothWave.z;
+        }
+        `
+      );
+  };
+  material.customProgramCacheKey = function clothProgramCacheKey() {
+    const base = typeof prevKey === 'function' ? String(prevKey.call(this) || '') : '';
+    return `sandstrike-cloth-v1|${base}`;
+  };
+}
+
 function registerCloth(ctx, mesh, geo, type, w, h, amp, phase) {
+  const speed = 1.15 + (phase % 1) * 1.5;
+  const attr = geo.attributes.position;
+  const arr = attr.array;
+  const waveData = new Float32Array(attr.count * 4);
+  const invW = w ? 1 / w : 0;
+  const invH = h ? 1 / h : 0;
+  for (let i = 0; i < attr.count; i++) {
+    const bx = arr[i * 3];
+    const by = arr[i * 3 + 1];
+    const u = Math.max(0, Math.min(1, bx * invW + 0.5));
+    const v = Math.max(0, Math.min(1, by * invH + 0.5));
+    let weight;
+    if (type === 'banner') weight = Math.sin(Math.PI * u) * Math.pow(1 - v, 1.3);
+    else if (type === 'flag') weight = Math.pow(Math.max(0, Math.min(1, bx * invW)), 1.15) * (0.55 + 0.45 * Math.sin(Math.PI * v));
+    else if (type === 'strip') weight = Math.pow(1 - v, 1.4) * Math.sin(Math.PI * u);
+    else weight = Math.sin(Math.PI * u) * Math.sin(Math.PI * v);
+    waveData[i * 4] = u * 3.1 + phase;
+    waveData[i * 4 + 1] = v * 4.7 + phase * 2.1;
+    waveData[i * 4 + 2] = amp * weight;
+    waveData[i * 4 + 3] = speed;
+  }
+  geo.setAttribute('aClothWave', new THREE.BufferAttribute(waveData, 4));
+  patchClothMaterial(mesh.material);
+
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   ctx.scene.add(mesh);
   ctx.cloths.push({
     mesh,
     geo,
-    base: new Float32Array(geo.attributes.position.array),
     type,
     w,
     h,
     amp,
     phase,
-    speed: 1.15 + (phase % 1) * 1.5,
+    speed,
+    gpu: true,
   });
 }
 
@@ -617,6 +745,7 @@ export {
   makeInstanced,
   clothMaterial,
   registerCloth,
+  updateClothShaderTime,
   mergePlanes,
   stdMaterial,
 };

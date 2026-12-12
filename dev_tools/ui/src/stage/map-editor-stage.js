@@ -48,7 +48,7 @@ import {
   buildPlacementGroup,
   disposePlacementGroup,
   sampleGroundHeight,
-} from '../../../../src/world/placements.js';
+} from '../../../../src/world/shared/placements.js';
 import {
   fetchPlacements,
   savePlacements,
@@ -79,7 +79,7 @@ import {
 const ROTATE_STEP = Math.PI / 12;
 /** Pointer travel (px) that turns a click into a drag. */
 const DRAG_THRESHOLD_PX = 4;
-/** Placement limits mirrored from src/world/placements.js (spec §2). */
+/** Placement limits mirrored from src/world/shared/placements.js (spec §2). */
 const PLACEMENT_MIN = -500;
 const PLACEMENT_MAX = 500;
 const SCALE_MIN = 0.05;
@@ -239,7 +239,7 @@ function formatKeyOf(summary) {
  *
  * @param {object} options
  * @param {HTMLCanvasElement} options.canvas canvas the renderer draws into
- * @param {string} [options.quality] one of src/world/quality.js ids (default 'high')
+ * @param {string} [options.quality] one of src/world/shared/quality.js ids (default 'high')
  * @param {string} [options.mapId] registered map id to edit (default: world default)
  * @param {(progress:number, label:string)=>void} [options.onProgress]
  * @param {(error:Error)=>void} [options.onError] fatal boot / world errors
@@ -460,14 +460,16 @@ export function createMapEditorStage({
     }
     const box = ensureHelper();
     if (!box) return;
-    box.setFromObject(group);
+    // Explicit box: real geometry when the group has any, otherwise the same anchor
+    // interaction box the picker uses (three's BoxHelper would keep a stale outline).
+    writeHelperBox(selectionBoxFor(group, helperBox));
     helperObject = group;
     box.visible = true;
   }
 
   function updateHelper() {
     if (!helper || !helper.visible || !helperObject) return;
-    helper.setFromObject(helperObject);
+    writeHelperBox(selectionBoxFor(helperObject, helperBox));
   }
 
   // -------------------------------------------------------------------------
@@ -1002,12 +1004,63 @@ export function createMapEditorStage({
   const pointerNdc = new THREE.Vector2();
   /** World-space padding around a candidate group's Box3 for the forgiving pick path. */
   const PICK_BOX_PADDING = 0.1;
+  /**
+   * Fallback interactive box for a candidate group whose renderable Box3 is empty: a
+   * 1.6 m box centred 0.9 m above the group anchor. A builder can legitimately emit no
+   * geometry (quality tier trims everything, or a per-frame LOD manager that no world
+   * update drives); such an object must still be selectable by its anchor, otherwise
+   * "no collision volume" silently means "cannot be selected / removed in the editor".
+   */
+  const EMPTY_PICK_BOX_SIZE = 1.6;
+  const EMPTY_PICK_BOX_LIFT = 0.9;
   const pickBox = new THREE.Box3();
   const pickBoxHit = new THREE.Vector3();
   const scratchVec = new THREE.Vector3();
   const scratchVec2 = new THREE.Vector3();
   const scratchPlane = new THREE.Plane();
   const CENTER_NDC = new THREE.Vector2(0, 0);
+  /** Explicit world-space box driven into the selection BoxHelper (see `writeHelperBox`). */
+  const helperBox = new THREE.Box3();
+
+  /**
+   * Fill `target` with the world-space box of `group`; an empty group falls back to the
+   * small anchor interaction box so the object keeps a real pick volume (v2.1 §2).
+   * @param {THREE.Object3D} group
+   * @param {THREE.Box3} target
+   * @returns {THREE.Box3} target
+   */
+  function selectionBoxFor(group, target) {
+    target.setFromObject(group);
+    if (!target.isEmpty()) return target;
+    group.getWorldPosition(scratchVec);
+    scratchVec.y += EMPTY_PICK_BOX_LIFT;
+    return target.setFromCenterAndSize(scratchVec, scratchVec2.setScalar(EMPTY_PICK_BOX_SIZE));
+  }
+
+  /**
+   * Write an explicit world-space Box3 into the selection BoxHelper's 8 corners.
+   * `BoxHelper.setFromObject()` early-returns on an empty Box3, keeping a stale outline
+   * from the previous selection — empty-bodied objects still need a readable highlight.
+   * Corner order mirrors `THREE.BoxHelper.update()`.
+   * @param {THREE.Box3} box
+   */
+  function writeHelperBox(box) {
+    const position = helper && helper.geometry ? helper.geometry.attributes.position : null;
+    if (!position) return;
+    const min = box.min;
+    const max = box.max;
+    const array = position.array;
+    array[0] = max.x; array[1] = max.y; array[2] = max.z;
+    array[3] = min.x; array[4] = max.y; array[5] = max.z;
+    array[6] = min.x; array[7] = min.y; array[8] = max.z;
+    array[9] = max.x; array[10] = min.y; array[11] = max.z;
+    array[12] = max.x; array[13] = max.y; array[14] = min.z;
+    array[15] = min.x; array[16] = max.y; array[17] = min.z;
+    array[18] = min.x; array[19] = min.y; array[20] = min.z;
+    array[21] = max.x; array[22] = min.y; array[23] = min.z;
+    position.needsUpdate = true;
+    helper.geometry.computeBoundingSphere?.();
+  }
 
   function updateRayFromEvent(event) {
     const camera = mapStage ? mapStage.debug.camera : null;
@@ -1086,7 +1139,12 @@ export function createMapEditorStage({
       } catch (error) {
         continue;
       }
-      if (pickBox.isEmpty()) continue;
+      if (pickBox.isEmpty()) {
+        // No renderable geometry: anchor a small interactive box on the group origin so the
+        // object stays selectable (and can be removed / reset) instead of being invisible
+        // to the pointer. This path only runs when the mesh raycast missed the whole group.
+        selectionBoxFor(group, pickBox);
+      }
       pickBox.expandByScalar(PICK_BOX_PADDING);
       const point = raycaster.ray.intersectBox(pickBox, pickBoxHit);
       if (!point) continue;
@@ -1872,6 +1930,19 @@ export function createMapEditorStage({
     reportStatus();
   }
 
+  /**
+   * Switch the viewport look (delegated to the map stage: 'game' renders through
+   * the shipping post stack, 'raw' bypasses it). Editors need both: GAME for
+   * layout/colour judgement, RAW for geometry or pipeline debugging.
+   * @param {'game'|'raw'} mode
+   * @returns {'game'|'raw'|null} the applied mode (null before the stage exists)
+   */
+  function setLookMode(mode) {
+    const applied = mapStage ? mapStage.setLookMode(mode) : null;
+    reportStatus();
+    return applied;
+  }
+
   // -------------------------------------------------------------------------
   // State snapshot (HUD / automation probes) — spec §5.2 + §6.2 fields
   // -------------------------------------------------------------------------
@@ -1926,6 +1997,9 @@ export function createMapEditorStage({
       bootTimings: { ...bootTimings },
       lastSaveError,
       speed: stageState ? stageState.speed : null,
+      /** How the viewport is imaged: 'game' (shipping post stack) | 'raw'. */
+      look: stageState ? stageState.look : 'game',
+      postfx: stageState ? Boolean(stageState.postfx) : false,
       position: position
         ? [round(position.x, 3), round(position.y, 3), round(position.z, 3)]
         : [0, 0, 0],
@@ -2018,6 +2092,7 @@ export function createMapEditorStage({
     setActive,
     resize,
     setSpeed,
+    setLookMode,
     resetCamera,
     dispose,
     debug: {

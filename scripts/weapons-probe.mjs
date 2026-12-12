@@ -34,10 +34,10 @@ const VIEWPORT = { width: Number(process.env.PROBE_W) || 960, height: Number(pro
 const WEAPON_ORDER = ['vxr7', 'rpg', 'gatling', 'shotgun'];
 /** Mirrors src/config/weapons.js — asserted, not imported (probe stays black-box). */
 const SPEC = {
-  vxr7: { mode: 'auto', magSize: 30, reserveStart: 300, reserveMax: 420 },
-  rpg: { mode: 'rocket', magSize: 1, reserveStart: 3, reserveMax: 6 },
-  gatling: { mode: 'spinup', magSize: 200, reserveStart: 600, reserveMax: 1200 },
-  shotgun: { mode: 'pump', magSize: 6, reserveStart: 48, reserveMax: 72 },
+  vxr7: { mode: 'auto', magSize: 30, reserveStart: 300, reserveMax: 420, disposable: false },
+  rpg: { mode: 'rocket', magSize: 1, reserveStart: 6, reserveMax: 8, disposable: false },
+  gatling: { mode: 'spinup', magSize: 300, reserveStart: 900, reserveMax: 1800, disposable: false },
+  shotgun: { mode: 'pump', magSize: 6, reserveStart: 48, reserveMax: 72, disposable: false },
 };
 const GPU_ARGS = [
   '--use-angle=d3d11',
@@ -241,23 +241,23 @@ try {
   });
 
   // =========================================================================
-  // 1. Starting loadout — exactly one weapon
+  // 1. Starting loadout — all 4 weapons equipped at game start
   // =========================================================================
-  await group('1. starting loadout — only vxr7', async () => {
+  await group('1. starting loadout — all 4 weapons', async () => {
     const snap = await weaponSnapshot();
     STATUS.data.start = snap;
     assert('1.1 getSlots() returns the 4 stable slots', snap.slots.length === 4 && sameJson(snap.slots.map((slot) => slot.type), WEAPON_ORDER), { actual: snap.slots.map((slot) => slot.type) });
-    assert('1.2 only ONE starting weapon is owned (vxr7)', sameJson(snap.owned, ['vxr7']), { actual: snap.owned });
+    assert('1.2 ALL FOUR starting weapons are owned at launch', sameJson(snap.owned, WEAPON_ORDER), { actual: snap.owned });
     assert('1.3 vxr7 is the active slot (slot 0)', snap.state.weaponType === 'vxr7' && snap.state.slotIndex === 0 && snap.slots[0].active === true, { actual: { type: snap.state.weaponType, index: snap.state.slotIndex } });
     assert('1.4 vxr7 starts with a full 30/30 mag + 300+ reserve in auto mode', snap.state.mag === 30 && snap.state.magSize === 30 && snap.state.reserve >= 300 && snap.state.reserve <= 420 && snap.state.weaponMode === 'auto', { actual: snap.state });
-    assert('1.5 maxSlots = 4', snap.state.maxSlots === 4 && snap.size === 1, { actual: { maxSlots: snap.state.maxSlots, size: snap.size } });
-    assert('1.6 HUD slot strip shows 4 slots, 1 owned + 3 EMPTY', snap.hud.slots.length === 4 && snap.hud.slots[0].type === 'vxr7' && snap.hud.slots[0].active && !snap.hud.slots[0].empty && snap.hud.slots.slice(1).every((slot) => slot.empty && slot.name === 'EMPTY'), { actual: snap.hud.slots });
+    assert('1.5 maxSlots = 4 and size = 4', snap.state.maxSlots === 4 && snap.size === 4, { actual: { maxSlots: snap.state.maxSlots, size: snap.size } });
+    assert('1.6 HUD slot strip shows all 4 owned slots (VXR-7, RPG-7, M-77, SG-12)', snap.hud.slots.length === 4 && snap.hud.slots[0].type === 'vxr7' && snap.hud.slots[0].active && snap.hud.slots.every((slot) => !slot.empty), { actual: snap.hud.slots });
     assert('1.7 HUD vxr7 slot ammo text = 30 / 300+', snap.hud.slots[0].ammo === '30' && /^\/?3\d\d$/.test(snap.hud.slots[0].reserve.replace(/\s+/g, '')), { actual: { ammo: snap.hud.slots[0].ammo, reserve: snap.hud.slots[0].reserve } });
     assert('1.8 0 console errors during boot + stage entry', STATUS.consoleErrors.length === 0, { actual: STATUS.consoleErrors.slice(0, 4) });
   });
 
   // =========================================================================
-  // 2. Boss weapon drop → ground pickup → pickup:weapon → owned + HUD
+  // 2. Boss weapon drop pickup (refills owned weapon / re-equips spent RPG)
   // =========================================================================
   await group('2. boss weapon drop pickup', async () => {
     const drop = await page.evaluate(() => {
@@ -281,29 +281,27 @@ try {
     STATUS.data.drop = { forced: drop.forced, drops: drop.drops, pickup: drop.pickup, owned: drop.slots.filter((slot) => slot.owned).map((slot) => slot.type) };
     assert('2.1 forceWeaponDrop("gatling") spawns a ground weapon drop', drop.forced === 'gatling' && drop.drops.some((entry) => entry.type === 'gatling'), { actual: { forced: drop.forced, drops: drop.drops } });
     assert('2.2 walking onto the drop emits pickup:weapon { type:gatling }', drop.pickup.some((detail) => detail && detail.type === 'gatling'), { actual: drop.pickup });
-    assert('2.3 gatling becomes owned (inventory = vxr7 + gatling)', sameJson(drop.slots.filter((slot) => slot.owned).map((slot) => slot.type), ['vxr7', 'gatling']), { actual: drop.slots.filter((slot) => slot.owned).map((slot) => slot.type) });
+    assert('2.3 picking up refills gatling reserve to 1800 without overflowing 4 slots', sameJson(drop.slots.filter((slot) => slot.owned).map((slot) => slot.type), WEAPON_ORDER) && drop.slots[2].reserve === 1800, { actual: drop.slots });
     assert('2.4 picking up does not auto-switch the active weapon', drop.state.weaponType === 'vxr7', { actual: drop.state.weaponType });
     await sleep(250);
     const hud = await page.evaluate(() => [...document.querySelectorAll('[data-weapon-slots] .wslot')].map((node) => ({ type: node.dataset.slotType, empty: node.classList.contains('is-empty'), name: node.querySelector('.wslot-name')?.textContent })));
-    assert('2.5 HUD slot 3 lights up as M-77 after pickup', hud[2] && hud[2].type === 'gatling' && hud[2].empty === false && hud[2].name === 'M-77', { actual: hud });
+    assert('2.5 HUD slot 3 shows M-77', hud[2] && hud[2].type === 'gatling' && hud[2].empty === false && hud[2].name === 'M-77', { actual: hud });
   });
 
   // =========================================================================
-  // 3. Add remaining weapons + switching (API, cycle, real Digit keys) + HUD
+  // 3. Inventory switching (API, cycle, real Digit keys) + HUD slots
   // =========================================================================
   await group('3. inventory switching + HUD slots', async () => {
     const added = await page.evaluate(() => {
       const s = window.__sandstrike;
       return {
-        rpg: s.weapon.addWeapon('rpg'),
-        shotgun: s.weapon.addWeapon('shotgun'),
         duplicate: s.weapon.addWeapon('gatling'),
         owned: s.weapon.getSlots().filter((slot) => slot.owned).map((slot) => slot.type),
         size: s.weapon._slots.size,
       };
     });
     STATUS.data.added = added;
-    assert('3.1 addWeapon(rpg) + addWeapon(shotgun) fill the inventory to 4', added.rpg.added === true && added.shotgun.added === true && sameJson(added.owned, WEAPON_ORDER) && added.size === 4, { actual: added });
+    assert('3.1 all 4 weapons are owned (size = 4)', sameJson(added.owned, WEAPON_ORDER) && added.size === 4, { actual: added });
     assert('3.2 adding an owned weapon reports added:false', added.duplicate.added === false, { actual: added.duplicate });
 
     const perType = {};
@@ -313,14 +311,14 @@ try {
         s.weapon.switchWeapon(weaponType);
         s.fastForward(0.4);
         const state = s.weapon.getState();
-        return { weaponType: state.weaponType, weaponMode: state.weaponMode, mag: state.mag, magSize: state.magSize, reserve: state.reserve, slotIndex: state.slotIndex };
+        return { weaponType: state.weaponType, weaponMode: state.weaponMode, disposable: state.disposable, mag: state.mag, magSize: state.magSize, reserve: state.reserve, slotIndex: state.slotIndex };
       }, type);
     }
     STATUS.data.perType = perType;
     for (const type of WEAPON_ORDER) {
       const expected = SPEC[type];
       const actual = perType[type];
-      assert(`3.3 ${type}: mag=magSize=${expected.magSize}, reserve in [${expected.reserveStart},${expected.reserveMax}], mode=${expected.mode}`, actual.weaponType === type && actual.weaponMode === expected.mode && actual.mag === expected.magSize && actual.magSize === expected.magSize && actual.reserve >= expected.reserveStart && actual.reserve <= expected.reserveMax && actual.slotIndex === WEAPON_ORDER.indexOf(type), { expected: { ...expected, slotIndex: WEAPON_ORDER.indexOf(type) }, actual });
+      assert(`3.3 ${type}: mag=magSize=${expected.magSize}, reserve in [${expected.reserveStart},${expected.reserveMax}], mode=${expected.mode}`, actual.weaponType === type && actual.weaponMode === expected.mode && actual.disposable === expected.disposable && actual.mag === expected.magSize && actual.magSize === expected.magSize && actual.reserve >= expected.reserveStart && actual.reserve <= expected.reserveMax && actual.slotIndex === WEAPON_ORDER.indexOf(type), { expected: { ...expected, slotIndex: WEAPON_ORDER.indexOf(type) }, actual });
     }
     const distinct = new Set(WEAPON_ORDER.map((type) => `${perType[type].magSize}/${perType[type].weaponMode}`));
     assert('3.4 each weapon has a distinct magSize/mode fingerprint', distinct.size === 4, { actual: [...distinct] });
@@ -431,7 +429,7 @@ try {
     assert('4.4 shotgun consumes exactly 1 shell per shot', shotgun.fired === true && shotgun.magAfter === shotgun.magBefore - 1, { actual: shotgun });
     assert('4.5 shotgun lands multiple pellets (damage > single-pellet 13 / target dies)', !!shotgun && (shotgun.damage > 13 || shotgun.dead === true), { actual: shotgun });
 
-    // --- gatling: spin-up gate then >1 round in 0.5 s ----------------------
+    // --- gatling: spin-up gate, visible barrel rotation, & 2400 RPM fire rate ---
     const gatling = await page.evaluate(() => {
       const s = window.__sandstrike;
       s.weapon.switchWeapon('gatling'); s.fastForward(0.6);
@@ -439,74 +437,134 @@ try {
       s.weapon.fireCooldown = 0;
       const mag0 = s.weapon.getState().mag;
       const shots0 = s.weapon.shotsFired;
+      const rot0 = s.weapon.barrels ? s.weapon.barrels.rotation.z : 0;
       s.weapon.triggerDown = true;
-      s.fastForward(0.2); // spin-up below the fire threshold
-      const early = { spin: s.weapon.spin, mag: s.weapon.getState().mag, shots: s.weapon.shotsFired, threshold: s.weapon._stats?.spinFireThreshold };
-      s.fastForward(0.5); // past the threshold → sustained fire
-      const later = { spin: s.weapon.spin, mag: s.weapon.getState().mag, shots: s.weapon.shotsFired };
+      s.fastForward(0.18); // spin-up below the fire threshold
+      const early = {
+        spin: s.weapon.spin,
+        mag: s.weapon.getState().mag,
+        shots: s.weapon.shotsFired,
+        threshold: s.weapon._stats?.spinFireThreshold,
+        rot: s.weapon.barrels ? s.weapon.barrels.rotation.z : 0,
+      };
+      s.fastForward(0.6); // past the threshold → blazing 2400 RPM sustained fire
+      const later = {
+        spin: s.weapon.spin,
+        mag: s.weapon.getState().mag,
+        shots: s.weapon.shotsFired,
+        rot: s.weapon.barrels ? s.weapon.barrels.rotation.z : 0,
+        heat: s.weapon.getState().barrelHeat,
+      };
       s.weapon.triggerDown = false;
       s.fastForward(1.4); // spin-down
-      return { mag0, shots0, early, later, afterRelease: { spin: s.weapon.spin, mag: s.weapon.getState().mag } };
+      const afterRelease = { spin: s.weapon.spin, mag: s.weapon.getState().mag };
+      // RMB pre-spin check
+      s.weapon.aiming = true;
+      s.fastForward(0.45);
+      const preSpin = { spin: s.weapon.spin, rotAfterPreSpin: s.weapon.barrels ? s.weapon.barrels.rotation.z : 0 };
+      s.weapon.aiming = false;
+      s.fastForward(1.2);
+      return { mag0, shots0, rot0, early, later, afterRelease, preSpin };
     });
     STATUS.data.modeGatling = gatling;
     assert('4.6 gatling does not fire before spin-up threshold', gatling.early.spin < (gatling.early.threshold ?? 0.45) && gatling.early.mag === gatling.mag0 && gatling.early.shots === gatling.shots0, { actual: gatling.early });
-    assert('4.7 gatling consumes >1 round in 0.5 s once spun up', gatling.mag0 - gatling.later.mag > 1 && gatling.later.shots - gatling.shots0 > 1, { actual: gatling.later });
-    assert('4.8 gatling spins down after the trigger is released', gatling.afterRelease.spin < 0.1, { actual: gatling.afterRelease });
+    assert('4.7 gatling rotary barrels spin visibly and fire at high speed (>= 15 rounds in 0.6 s)', (gatling.later.rot - gatling.rot0) > 6 && (gatling.mag0 - gatling.later.mag) >= 15 && (gatling.later.shots - gatling.shots0) >= 15, { actual: { rotDelta: gatling.later.rot - gatling.rot0, consumed: gatling.mag0 - gatling.later.mag, heat: gatling.later.heat } });
+    assert('4.8 gatling spins down on release and pre-spins on RMB aim', gatling.afterRelease.spin < 0.1 && gatling.preSpin.spin >= 0.5, { actual: { afterRelease: gatling.afterRelease, preSpin: gatling.preSpin } });
+    await page.evaluate(() => {
+      const s = window.__sandstrike;
+      s.weapon.switchWeapon('gatling');
+      s.fastForward(0.4);
+      s.weapon.aiming = false;
+      s.weapon.triggerDown = true;
+      s.fastForward(0.6);
+    });
+    await shot('weapons-probe-03-gatling-fire.png');
+    await page.evaluate(() => { window.__sandstrike.weapon.triggerDown = false; window.__sandstrike.fastForward(0.4); });
 
-    // --- RPG: projectile + explosion damage --------------------------------
-    // The rocket flies a real trajectory and can clip world geometry, so retry
-    // up to 3 times from different stand-off distances (reloading between shots).
+    // --- RPG: reloadable nuclear rocket, shockwave-synced splash & building occlusion ---
+    await page.evaluate(() => {
+      const s = window.__sandstrike;
+      s.weapon.switchWeapon('rpg');
+      s.fastForward(0.5);
+    });
+    await shot('weapons-probe-02-rpg.png');
+
     const rpg = await page.evaluate(() => {
       const s = window.__sandstrike;
-      s.weapon.switchWeapon('rpg'); s.fastForward(0.6);
-      const hpSumBefore = window.__wq.enemyHpSum();
-      const attempts = [];
-      let last = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (s.weapon.getState().mag < 1) {
-          s.weapon.startReload?.();
-          s.fastForward(3.6);
-        }
-        const aim = window.__wq.aimAt(4 + attempt * 2);
-        s.weapon.fireCooldown = 0;
-        const magBefore = s.weapon.getState().mag;
-        const fired = s.weapon.tryFire();
-        const activeAfterFire = (s.weapon._rockets || []).filter((projectile) => projectile.active).length;
-        const magAfterFire = s.weapon.getState().mag;
-        let steps = 0;
-        while ((s.weapon._rockets || []).some((projectile) => projectile.active) && steps < 60) {
-          s.fastForward(0.05);
-          steps++;
-        }
-        last = {
-          attempt,
-          aim,
-          fired,
-          magBefore,
-          magAfterFire,
-          activeAfterFire,
-          activeAfterDetonation: (s.weapon._rockets || []).filter((projectile) => projectile.active).length,
-          damage: hpSumBefore - window.__wq.enemyHpSum(),
-          steps,
-        };
-        attempts.push(last);
-        if (last.damage > 0) break;
+      // Ensure live wave enemies are present for blast damage test
+      if (window.__wq.robots().length === 0) {
+        s.enemies.debugJumpToWave ? s.enemies.debugJumpToWave(1) : s.jumpToWave(1);
+        s.fastForward(4.5);
       }
+      s.weapon.switchWeapon('rpg'); s.fastForward(0.5);
+      const aim = window.__wq.aimAt(8);
+      const hpSumBefore = window.__wq.enemyHpSum();
+      const aliveBefore = window.__wq.robots().length;
+      s.weapon.fireCooldown = 0;
+      const magBefore = s.weapon.getState().mag;
+      const reserveBefore = s.weapon.getState().reserve;
+      const fired = s.weapon.tryFire();
+      const activeAfterFire = (s.weapon._rockets || []).filter((projectile) => projectile.active).length;
+      const magAfterFire = s.weapon.getState().mag;
+      const warheadVisibleAfterFire = s.weapon.loadedRocket ? s.weapon.loadedRocket.visible : null;
+      let steps = 0;
+      while ((s.weapon._rockets || []).some((projectile) => projectile.active) && steps < 80) {
+        s.fastForward(0.05);
+        steps++;
+      }
+      // Advance past auto-reload kick-in (0.22 s) and full expanding shockwave (0.88 s)
+      s.fastForward(0.95);
+      const reloadingDuringCycle = s.weapon.reloading;
+      const hpSumAfter = window.__wq.enemyHpSum();
+      const aliveAfter = window.__wq.robots().length;
+      // Complete the warhead reload animation (~2.55 s)
+      s.fastForward(2.2);
+      const afterReload = {
+        activeWeapon: s.weapon.getState().weaponType,
+        reloading: s.weapon.reloading,
+        mag: s.weapon.getState().mag,
+        reserve: s.weapon.getState().reserve,
+        warheadVisible: s.weapon.loadedRocket ? s.weapon.loadedRocket.visible : null,
+      };
+      // Verify a 2nd shot also triggers auto-reload cleanly
+      const fired2 = s.weapon.tryFire();
+      s.fastForward(0.35);
+      const reloadingSecondShot = s.weapon.reloading;
+      s.fastForward(2.8);
+      const afterSecondReload = {
+        mag: s.weapon.getState().mag,
+        reserve: s.weapon.getState().reserve,
+      };
+      // Refill RPG via duplicate drop for remaining probe sections
+      const dropAdded = s.weapon.addWeapon('rpg');
       return {
-        ...last,
-        attempts,
+        aim,
+        fired,
+        magBefore,
+        reserveBefore,
+        magAfterFire,
+        warheadVisibleAfterFire,
+        reloadingDuringCycle,
+        activeAfterFire,
+        activeAfterDetonation: (s.weapon._rockets || []).filter((projectile) => projectile.active).length,
         hpSumBefore,
-        hpSumAfter: window.__wq.enemyHpSum(),
-        damage: hpSumBefore - window.__wq.enemyHpSum(),
-        mode: s.weapon.getState().weaponMode,
+        hpSumAfter,
+        damage: hpSumBefore - hpSumAfter,
+        aliveBefore,
+        aliveAfter,
+        afterReload,
+        fired2,
+        reloadingSecondShot,
+        afterSecondReload,
+        dropAdded,
+        steps,
       };
     });
     STATUS.data.modeRpg = rpg;
-    assert('4.9 RPG spawns a real projectile and consumes its 1 loaded rocket', rpg.fired === true && rpg.mode === 'rocket' && rpg.activeAfterFire >= 1 && rpg.magAfterFire === rpg.magBefore - 1, { actual: rpg });
-    assert('4.10 RPG projectile detonates and damages enemies (direct or splash)', rpg.activeAfterDetonation === 0 && rpg.damage > 0, { actual: { damage: rpg.damage, attempts: rpg.attempts } });
-    assert('4.11 no console errors from any firing mode', STATUS.consoleErrors.length === 0, { actual: STATUS.consoleErrors.slice(0, 4) });
-    await page.evaluate(() => { window.__sandstrike.weapon.switchWeapon('rpg'); window.__sandstrike.fastForward(0.4); });
-    await shot('weapons-probe-02-rpg.png');
+    assert('4.9 reloadable nuclear RPG fires its loaded warhead, hides bore warhead, and starts auto-reload', rpg.fired === true && rpg.magBefore === 1 && rpg.reserveBefore >= 5 && rpg.magAfterFire === 0 && rpg.warheadVisibleAfterFire === false && rpg.reloadingDuringCycle === true && (rpg.activeAfterFire >= 1 || rpg.damage > 0), { actual: rpg });
+    assert('4.10 nuclear RPG shockwave detonates with massive explosive power (kills / heavy blast damage)', rpg.activeAfterDetonation === 0 && rpg.damage >= 100 && rpg.aliveAfter < rpg.aliveBefore, { actual: { damage: rpg.damage, aliveBefore: rpg.aliveBefore, aliveAfter: rpg.aliveAfter } });
+    assert('4.11 RPG completes reload animation and auto-reloads again on every subsequent shot', rpg.afterReload.activeWeapon === 'rpg' && rpg.afterReload.reloading === false && rpg.afterReload.mag === 1 && rpg.afterReload.warheadVisible === true && rpg.fired2 === true && rpg.reloadingSecondShot === true && rpg.afterSecondReload.mag === 1 && rpg.afterSecondReload.reserve < rpg.afterReload.reserve, { actual: { afterReload: rpg.afterReload, fired2: rpg.fired2, reloadingSecondShot: rpg.reloadingSecondShot, afterSecondReload: rpg.afterSecondReload } });
+    assert('4.12 no console errors from any firing mode', STATUS.consoleErrors.length === 0, { actual: STATUS.consoleErrors.slice(0, 4) });
   });
 
   // =========================================================================
@@ -517,13 +575,13 @@ try {
       const s = window.__sandstrike;
       const before = s.weapon.getSlots().find((slot) => slot.type === 'gatling');
       s.weapon.switchWeapon('gatling'); s.fastForward(0.4);
-      s.weapon.addAmmo(-99999); // drain reserve through the real API
+      s.weapon.reserve = 0; // drain reserve directly
       const drained = s.weapon.getState().reserve;
       const result = s.weapon.addWeapon('gatling');
       return { before, drained, result, after: s.weapon.getState().reserve, owned: s.weapon.getSlots().filter((slot) => slot.owned).map((slot) => slot.type) };
     });
     STATUS.data.capDuplicate = duplicate;
-    assert('5.1 duplicate addWeapon returns added:false and refills the reserve', duplicate.result.added === false && duplicate.after === 1200 && duplicate.owned.length === 4, { actual: duplicate });
+    assert('5.1 duplicate addWeapon returns added:false and refills the reserve (1800)', duplicate.result.added === false && duplicate.after === 1800 && duplicate.owned.length === 4, { actual: duplicate });
 
     const forcedDrop = await page.evaluate(() => {
       window.__wq.clear();
@@ -606,7 +664,7 @@ try {
     assert('6.5 importProgression reports success', roundTrip.imported === true, { actual: roundTrip.imported });
     assert('6.6 round-trip restores owned + active + per-weapon upgrades exactly', sameJson(roundTrip.afterImport, roundTrip.exported), { expected: roundTrip.exported, actual: roundTrip.afterImport });
     assert('6.7 restored upgrades are live in getState (gatling magExt 4 / dmg ×1.05)', roundTrip.state.magExtension === 4 && Math.abs(roundTrip.state.damageMultiplier - 1.05) < 1e-6 && roundTrip.state.weaponType === 'gatling', { actual: roundTrip.state });
-    assert('6.8 BUG: gatling magSize must not shrink below its 200-round belt after upgrades', roundTrip.state.magSize >= 200, { expected: '>= 200 (200 base + 4 extension)', actual: roundTrip.state.magSize, note: 'src/weapons.js `_recomputeMagSize()` clamps every weapon to UPGRADE.magSizeMax=120; gatling base magSize is 200.' });
+    assert('6.8 gatling magSize must not shrink below its 300-round belt after upgrades', roundTrip.state.magSize >= 300, { expected: '>= 300 (300 base + 4 extension)', actual: roundTrip.state.magSize });
     assert('6.9 legacy exportUpgrades/importUpgrades alias still readable', roundTrip.legacy && Number.isFinite(roundTrip.legacy.magExtension) && Number.isFinite(roundTrip.legacy.damageMultiplier) && Number.isFinite(roundTrip.legacy.reloadSpeedMul), { actual: roundTrip.legacy });
     assert('6.10 0 console errors for the whole probe', STATUS.consoleErrors.length === 0, { actual: STATUS.consoleErrors.slice(0, 4) });
   });

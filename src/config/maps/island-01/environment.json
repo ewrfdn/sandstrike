@@ -1,14 +1,14 @@
 {
   "sky": {
     "sunDirection": [0.8, 0.26, 0.52],
-    "zenith": [0.045, 0.135, 0.44],
-    "midSky": [0.10, 0.30, 0.46],
-    "horizon": [0.20, 0.315, 0.40],
-    "horizonWarm": [0.62, 0.44, 0.26],
+    "zenith": [0.065, 0.160, 0.420],
+    "midSky": [0.130, 0.300, 0.440],
+    "horizon": [0.230, 0.330, 0.390],
+    "horizonWarm": [0.66, 0.43, 0.22],
     "dust": [0.46, 0.52, 0.56],
-    "sunColor": [2.0, 1.35, 0.8],
-    "sunHaloStrength": 1.0,
-    "hazeGlow": 0.9,
+    "sunColor": [2.12, 1.30, 0.66],
+    "sunHaloStrength": 1.12,
+    "hazeGlow": 1.0,
     "cloudColor": [1.15, 1.1, 1.05],
     "cloudShadow": [0.14, 0.175, 0.245],
     "cloudOpacity": 1.0,
@@ -18,16 +18,16 @@
     "domeRadius": 340
   },
   "fog": {
-    "color": "#7f9aac",
-    "density": 0.0034,
+    "color": "#8ba0a4",
+    "density": 0.0046,
     "heightFalloff": 0.03,
     "baseY": -4,
-    "sunScatter": 0.9,
+    "sunScatter": 1.15,
     "strength": 1
   },
-  "background": "#8fadbd",
+  "background": "#9aadaa",
   "environmentMap": {
-    "intensity": 0.62,
+    "intensity": 0.60,
     "groundColor": [0.33, 0.29, 0.22],
     "cardColor": [1.55, 1.12, 0.72],
     "cardDistance": 55,
@@ -37,15 +37,15 @@
   },
   "lights": {
     "sun": {
-      "color": "#ffe2c0",
-      "intensity": 2.45,
+      "color": "#ffd9a2",
+      "intensity": 3.1,
       "distance": 190,
       "target": [0, 0, 0],
       "shadow": { "ortho": [-82, 82, 82, -82], "near": 40, "far": 420, "bias": -0.00045, "normalBias": 0.07, "radius": 3.4 }
     },
-    "hemisphere": { "skyColor": "#8ac2e6", "groundColor": "#78884f", "intensity": 1.5 },
-    "ambient": { "color": "#52605c", "intensity": 0.55 },
-    "bounce": { "color": "#eccb9e", "intensity": 0.5, "position": [80, 20, 40], "target": [0, 0, 0] }
+    "hemisphere": { "skyColor": "#96bfd0", "groundColor": "#77874c", "intensity": 1.05 },
+    "ambient": { "color": "#4d5a56", "intensity": 0.40 },
+    "bounce": { "color": "#eccb9e", "intensity": 0.42, "position": [80, 20, 40], "target": [0, 0, 0] }
   },
-  "ambience": { "pollen": 0, "mist": 0, "birds": 6, "wind": 0.55, "shafts": 0 }
+  "ambience": { "pollen": 0, "mist": 0, "birds": 6, "wind": 0.55, "shafts": 3 }
 }
